@@ -33,12 +33,15 @@ FIELDS = (
     "journal,publicationTypes,openAccessPdf"
 )
 MAX_PER_REQUEST = 100
+#: The most DOIs one lookup request asks.
+LOOKUP_BATCH = 400
 
 
 class SemanticScholarProvider:
     name = "semantic_scholar"
     #: The free tier allows one request a second, so one at a time.
     concurrency = 1
+    LOOKUP_BATCH = LOOKUP_BATCH
 
     def __init__(
         self,
@@ -60,16 +63,17 @@ class SemanticScholarProvider:
         self._spacer = RateSpacer(interval, sleep)
         self.breaker = breaker or CircuitBreaker("semantic_scholar")
 
-    async def _get(self, url: str, params: dict[str, Any]) -> Any:
+    async def _get(self, url: str, params: dict[str, Any], *, json: Any = None) -> Any:
         headers = {"Accept": "application/json"}
         if self._api_key:
             headers["x-api-key"] = self._api_key
         response = await request_with_retry(
             self._client,
-            "GET",
+            "GET" if json is None else "POST",
             url,
             provider=self.name,
             params=params,
+            json=json,
             headers=headers,
             max_retries=self._max_retries,
             timeout=self._timeout,
@@ -108,6 +112,25 @@ class SemanticScholarProvider:
         """The paper with this DOI: one paper, or none when Semantic Scholar has no record of it."""
         body = await self._get(f"{PAPER_URL}/DOI:{quote(doi, safe='')}", {"fields": FIELDS})
         return self._parse_items([body]) if isinstance(body, dict) else []
+
+    async def related(self, doi: str, direction: str, limit: int) -> tuple[list[Paper], int]:
+        """The papers this paper cites (``references``) or that cite it (``cited_by``), most cited
+        first, and how many came: it does not say how many there are."""
+        way, held = (("references", "citedPaper") if direction == "references"
+                     else ("citations", "citingPaper"))  # fmt: skip
+        body = await self._get(
+            f"{PAPER_URL}/DOI:{quote(doi, safe='')}/{way}",
+            {"fields": FIELDS, "limit": str(min(limit, MAX_PER_REQUEST))},
+        )
+        rows = body.get("data") if isinstance(body, dict) else None
+        papers = self._parse_items([row[held] for row in rows or [] if row.get(held)])
+        return sorted(papers, key=lambda p: -p.citation_count), len(papers)
+
+    async def lookup_many(self, dois: list[str]) -> list[Paper]:
+        """The papers with these DOIs in one request; one it has no record of has no paper."""
+        ids = {"ids": [f"DOI:{d}" for d in dois]}
+        body = await self._get(f"{PAPER_URL}/batch", {"fields": FIELDS}, json=ids)
+        return self._parse_items([row for row in body if row] if isinstance(body, list) else [])
 
 
 def parse_paper(item: dict[str, Any]) -> Paper:

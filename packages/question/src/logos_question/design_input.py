@@ -16,6 +16,7 @@ from logos_question.families import EXPOSURE_ROLES, OUTCOME_ROLES, compared, out
 from logos_question.feasibility import NEW_DATA
 from logos_question.handoff import read_snapshot
 from logos_question.objects import Handed
+from logos_question.studies import earlier_studies
 
 SCHEMA = json.loads(files("logos_question").joinpath("design-input.schema.json").read_text("utf-8"))
 Draft202012Validator.check_schema(SCHEMA)
@@ -151,11 +152,15 @@ def build(
             })  # fmt: skip
         model["asked"] = asked_of(document, original)
         _amount(model, document.get("question") or {}, original, fields)
+        # a plan that needs one says what it lacks, in words (``logos_design.required_gaps``)
+        model.setdefault("contrast", {"kind": "none", "text": "No comparison"})
         if model.get("question_type") == "compare_groups":
             _adjust(model, _adjusted(original, document.get("question") or {}), fields)
         if (column := model["asked"].get("outcome")) in names:
             model["outcome"] = {"column": column, **(model.get("outcome") or {})}
         _defaults(model, model["asked"])
+        if published := _published(document, original, model, fields):
+            model.setdefault("prior_evidence", published)
         hypotheses.append(model)
     return _validated(fields, snapshot, at, hypotheses)
 
@@ -167,7 +172,6 @@ def _as_question(model: dict[str, Any], question: dict[str, Any]) -> None:
     model |= {"kind": "question", "answered_when": question["done_when"]}
     if question["family"] in ("describe", "monitor", "measure"):
         model |= {"question_type": "describe", "direction": "none"}
-        model.setdefault("contrast", {"kind": "none", "text": "No comparison"})
 
 
 def _amount(
@@ -263,6 +267,7 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
         "assigned": dict.fromkeys(compared(q.get("targets") or {}), q["assigned"])
         if q.get("ceiling") == "causal" and q.get("assigned")
         else {},
+        "earlier_studies": earlier_studies(document),
     }
     return {k: v for k, v in asked.items() if v not in (None, [], {})}
 
@@ -278,6 +283,34 @@ def _defaults(model: dict[str, Any], asked: dict[str, Any]) -> None:
         model.setdefault("population", {"text": asked["population"]})
     if len(asked.get("answered_when") or "") >= 3:
         model.setdefault("answered_when", asked["answered_when"])
+
+
+def _published(
+    document: dict[str, Any], h: dict[str, Any], model: dict[str, Any], fields: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The sizes of earlier studies the survey put in the outcome's own unit, as the design reads
+    its result beside them: differences between groups in a numeric outcome, for a hypothesis on
+    that same outcome. Of any other they are told in words only (``earlier_studies``)."""
+    size = ((document.get("evidence") or {}).get("matrix") or {}).get("expected") or {}
+    held = {**((document.get("question") or {}).get("targets") or {}), **(h.get("columns") or {})}
+    kinds = {c.get("name"): c.get("kind")
+             for c in (fields.get("data") or {}).get("dictionary") or []}  # fmt: skip
+    outcome = outcomes(held)
+    if (
+        h.get("rival")
+        or sorted(outcome) != sorted(size.get("outcome") or [])
+        # the size of another cause on this outcome is not this one's
+        or (size.get("compared") and compared(held) and compared(held) != size["compared"])
+        or [kinds.get(c) for c in outcome] != ["numeric"]
+        or model.get("question_type", "compare_groups") != "compare_groups"
+        or (model.get("contrast") or {}).get("kind") in ("amount", "none")
+    ):
+        return []
+    return [
+        {"source": s["study"], "metric": "mean_difference", "low": s["low"], "high": s["high"],
+         "note": s["how"]}
+        for s in size.get("from") or []
+    ]  # fmt: skip
 
 
 def _structured(document: dict[str, Any], hypothesis_id: str) -> list[dict[str, Any]]:

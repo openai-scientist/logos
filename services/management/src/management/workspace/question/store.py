@@ -131,6 +131,8 @@ class QuestionRecord(MemoryRecord):
     pin_status: str = "na"
     pin_reason: str | None = None
     run_id: str | None = None
+    #: whether the Run is finished: what was begun in it writes nothing more
+    run_ended: bool = False
 
     def __init__(
         self,
@@ -398,6 +400,7 @@ async def load(db: AsyncSession, workspace: Workspace) -> QuestionRecord:
     record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
     record.known = await known(db, workspace.project_id)
     record.run_id = run.id if run else None
+    record.run_ended = run is not None and run.finished is not None
     record.object_ids = {
         parse(row.payload[CORE]).id: row.object_id
         for row in scoped

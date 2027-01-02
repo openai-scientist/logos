@@ -38,6 +38,7 @@ from logos_question.cards import current as current_cards
 from logos_question.data_view import (
     TIMING,
     DataView,
+    amounts,
     evidence_ids,
     evidence_of,
     leads,
@@ -83,6 +84,7 @@ from logos_question.rules import (
     reading_of,
     rests_on,
     set_problems,
+    unexpected,
 )
 
 #: 1.1 states each hypothesis as a proposal, with its support and its uncertainty.
@@ -390,7 +392,7 @@ def _standing(
         unknown.append(
             "stated after looks at some of its columns, none at the relation it states"
         )
-    unknown += against_pilot(h)
+    unknown += against_pilot(h, amounts(record))
     if direction_of(h) is not None and h.sesoi is None:
         unknown.append("no size of effect that matters is given: only its sign can refute it")
     named = {c for cs in (h.columns or {}).values() for c in cs}
@@ -443,7 +445,10 @@ def _evidence(record: StudyRecord) -> Evidence:
             }
         ),
         prisma=studies.prisma(record),
-        matrix=synthesis.matrix(record) if rules and rules.staged else {},
+        matrix=synthesis.matrix(record)
+        | ({"expected": size} if (size := studies.expected(record)) else {})
+        if rules and rules.staged
+        else {},
         searches=[
             s.model_dump(mode="json", exclude={"records"})
             for s in record.items(SearchRun)
@@ -502,6 +507,15 @@ def _other_directions(record: StudyRecord, chosen: Question | None) -> list[str]
     return out
 
 
+def _unexpected(chosen: Question | None, mine: list[Any]) -> list[str]:
+    """The part of the chosen question no hypothesis covers, said and never a reason to refuse."""
+    left = unexpected(chosen.targets, [h.columns for h in mine]) if chosen else []
+    if not left:
+        return []
+    return [f"the question also asks about {', '.join(left)}, and no hypothesis says what to "
+            "expect there: the plan covers only what the hypotheses name"]  # fmt: skip
+
+
 def _literature_limits(record: StudyRecord) -> list[str]:
     """What of the literature was found and not read, and what was read only in part, with why."""
     left = studies.prisma(record)["not_screened"]
@@ -521,6 +535,11 @@ def _literature_limits(record: StudyRecord) -> list[str]:
                    "criteria that was reworded or dropped since")  # fmt: skip
     if scoped:
         out.append(scoped.reason)
+    out += [f"literature: not found: {studies.NEEDS[need]}. {how}"
+            for need, how in studies.looked_for(record).items()]  # fmt: skip
+    if owed := studies.owed(record):
+        out.append("literature: not looked for to the end: "
+                   + "; ".join(studies.NEEDS[need] for need in owed))  # fmt: skip
     if on_abstract:
         out.append("literature: these kept papers were read on their abstract only, without the "
                    f"methods and results a full text gives: {'; '.join(on_abstract)}")  # fmt: skip
@@ -792,7 +811,8 @@ def handoff(
         else given.model_dump(include={"problem", "documents", "papers", "scope", "by"}),
         limitations=list(
             dict.fromkeys(
-                PLAN.carried(record)
+                _unexpected(chosen, mine)
+                + PLAN.carried(record)
                 + list(limits)
                 + (issues_for(chosen, mine, data) if chosen else [])
                 + ([reading_of(chosen)] if chosen and chosen.ceiling == "causal" else [])

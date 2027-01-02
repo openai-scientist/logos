@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from typing import Any, Literal
 
-from logos_data.reads import quoted
+from logos_data.reads import as_written
 from logos_data.record import StudyRecord
 from logos_question import cards, evidence_comparison, hypothesis_candidates, studies
 from logos_question.literature import screening
@@ -92,12 +92,12 @@ def extract(
             + (": a systematic review tries its full text first" if depth == "abstract" else "")
         )
     text, source_version = source_text_and_version(record, paper, depth)
-    if not source_version or not quoted(quote, text):
+    passage = as_written(quote, text) if source_version else None
+    if passage is None:
         raise ValueError(f"the quote is not in the {depth} of {paper_id} word for word: copy it")
-    for bearing in bears_on:
-        checked_bearing(record, paper_id, text, bearing)
+    bears_on = [checked_bearing(record, paper_id, text, bearing) for bearing in bears_on]
     draft = EvidenceFinding(
-        **fields, card="", passage=quote, evidence_depth=depth, source_version=source_version,
+        **fields, card="", passage=passage, evidence_depth=depth, source_version=source_version,
         bears_on=list(bears_on),
     )  # fmt: skip
     source = next((card for card in cards.citable(record) if card.paper == paper_id), None)
@@ -107,7 +107,8 @@ def extract(
         source = studies.screen(
             record,
             cards.card(
-                paper, included=True, reason=selection.reason, by=draft.by, quote=quote, text=text,
+                paper, included=True, reason=selection.reason, by=draft.by, quote=passage,
+                text=text,
                 criterion=criterion, evidence_depth=depth, stance=stance,
             ),
         )  # fmt: skip
@@ -128,12 +129,13 @@ def checked_bearing(record: StudyRecord, paper_id: str, text: str, b: Bearing) -
             else "no candidate answer is drafted yet: leave bears_on empty; the paper's "
             "findings and stance carry what it shows"
         )
-    if b.direction != "not_tested" and not (b.quote.strip() and quoted(b.quote, text)):
+    passage = as_written(b.quote, text)
+    if b.direction != "not_tested" and passage is None:
         raise ValueError(
             f"Copy the passage of {paper_id} that gives its result on {b.candidate} word for "
             "word, or say not_tested when it reports none."
         )
-    return b
+    return b.model_copy(update={"quote": passage or b.quote})
 
 
 def matrix(record: StudyRecord) -> dict[str, Any]:

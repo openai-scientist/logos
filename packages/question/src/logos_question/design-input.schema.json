@@ -1338,6 +1338,14 @@
           "default": {},
           "title": "Assigned",
           "type": "object"
+        },
+        "earlier_studies": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Earlier Studies",
+          "type": "array"
         }
       },
       "title": "QuestionAsked",

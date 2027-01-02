@@ -73,6 +73,7 @@ from logos_question.objects import (
     SourceCard,
     Stopped,
     StudyGroup,
+    Survey,
 )
 
 PLAN = PhasePlan(
@@ -261,6 +262,13 @@ PLAN = PhasePlan(
                     "collection",
                     "every search names the sources it searched and the ones it could not reach",
                     "Let the agent search: each search records its sources and failures.",
+                ),
+                Exit(
+                    "answered",
+                    "cards",
+                    "the kept studies say which study is closest, how large the difference was and "
+                    "what explains the outcome, or the review says how each was looked for",
+                    "Let the agent look further, or say what it could not find.",
                 ),
                 Exit(
                     "screened",
@@ -565,7 +573,8 @@ TOOLS: dict[str, tuple[str, ...]] = {
     "context": ("question_write_purpose", "question_settle"),
     "question": ("question_propose", "question_run_code",
                  "question_propose_hypothesis_candidates"),
-    "literature": ("question_search_literature", "question_read_papers", "question_note_papers"),
+    "literature": ("question_survey", "question_search_literature", "question_read_papers",
+                   "question_note_papers"),
     "synthesis": ("question_synthesize", "question_propose", "question_request_challenge",
                   "question_request_choose"),
     "hypothesis": ("question_run_code", "question_propose_hypothesis"),
@@ -584,9 +593,10 @@ PLAN = replace(
         "goes to the handoff as a limitation; only the integrity conditions hold a phase. "
         "This is the most open of the Workspaces: follow what the evidence opens, and settle late. "
         "The data handoff, where there is one, is the ground and not the answer: go on from it "
-        "with your own analysis of the rows and draft wide, a line an idea, then make the ideas "
-        "differ more. Take the few worth following and read for each one its own papers, one of "
-        "them from another field: what would explain it, contradict it, bound it. Let what you "
+        "with your own analysis of the rows. The platform surveys the literature from your first "
+        "question on (question_survey). From both, draft wide, a line an idea, then make the ideas "
+        "differ more: take what would explain, contradict or bound each one worth following, and "
+        "read on where it is thin. Let what you "
         "read change the drafts and the questions, go back to the rows with it, and open a new "
         "direction where a paper and the data disagree; without data, the gaps and disagreements "
         "of the papers open them. Put the choice of the main question to the researcher after "
@@ -746,6 +756,7 @@ def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
         SearchRun,
         SourceCard,
         StudyGroup,
+        Survey,
     )
     evidence = sorted({item.id for kind in kinds for item in record.items(kind)})
     review_stops = {
@@ -1392,8 +1403,12 @@ def _literature_row(record: StudyRecord) -> Row:
     if focal.state == "fail":
         work.append(_work("look up the papers the researcher chose", "question_search_literature",
                           _scope_of(focal)))  # fmt: skip
-    if not runs and not cards:
-        work.append(_work("search the literature on each direction", "question_search_literature"))
+    if owed := studies.owed(record):
+        what = "; ".join(studies.NEEDS[n] for n in owed)
+        work.append(_work(f"read what the survey found: {what}", "question_survey")
+                    if studies.survey_of(record) is None else
+                    _work("find in earlier studies, or say with question_synthesize (not_found) "
+                          f"how you looked: {what}", "question_search_literature"))  # fmt: skip
     if undecided:
         work.append(_work("note what each paper you read shows", "question_note_papers",
                           undecided))  # fmt: skip
@@ -1401,6 +1416,9 @@ def _literature_row(record: StudyRecord) -> Row:
         work.append(_work("give the passage word for word", "question_note_papers", unchecked))
     return Row(
         {"focal": focal, "scope": scope, "screened": screened,
+         "answered": check(not owed, "what the study needs of earlier work is found, or said to be "
+                           "not found", "not looked for to the end: "
+                           + "; ".join(studies.NEEDS[n] for n in owed)),
          "quotes": check(not unchecked, f"{len(kept)} kept studies, every quote checked",
                          "some kept studies have no checked quote", cards=unchecked)
          if kept else not_applicable("no study is kept yet")},
@@ -1453,8 +1471,9 @@ def _synthesis_row(record: StudyRecord, questions: list[Question]) -> Row:
         work.append(_work("appraise design, risk of bias and fit", "question_note_papers",
                           unappraised))  # fmt: skip
     if ungrounded or scopeless or (kept and not every_gap and scoped is None):
-        work.append(_work("name what the kept studies have not answered, on their cards and with "
-                          "the scope searched, or say why no gap can be claimed",
+        work.append(_work("say what the closest study leaves open that this one adds, on its card "
+                          "and with the scope searched, or say that this study repeats or applies "
+                          "what is known",
                           "question_synthesize", [*ungrounded, *scopeless]))  # fmt: skip
     if news := {g.id: said for g in every_gap if (said := synthesis.gap_news(record, g))}:
         work.append(_work("look whether what was kept since changes a gap: "
@@ -1577,8 +1596,12 @@ def _hypothesis_row(
                           "its size and uncertainty: the hypotheses rest on it",
                           "question_run_code"))  # fmt: skip
     if empty:
-        work.append(_work("state the answer the evidence leads to", "question_propose_hypothesis",
-                          empty))  # fmt: skip
+        before = studies.known_before(record)
+        work.append(_work("state the answer the evidence leads to" + (
+                          ". Say where it goes with or against what earlier studies found (put "
+                          "their size in this outcome's own unit), and cite them: "
+                          + " | ".join(before) if before else ""),
+                          "question_propose_hypothesis", empty))  # fmt: skip
     if unthreatened:
         work.append(_work("name what else could explain the answer (threats, rivals)",
                           "question_propose", unthreatened))  # fmt: skip

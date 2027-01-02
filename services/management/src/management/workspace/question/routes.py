@@ -61,7 +61,7 @@ from management.workspace import continuity, evidence, intake, runs
 from management.workspace import review as reviews
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
-from management.workspace.question import critic, store, studio_summary
+from management.workspace.question import critic, documents, store, studio_summary, survey
 from management.workspace.question import evidence as question_evidence
 from management.workspace.question.phase_hooks import CHOSEN, go_on
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
@@ -279,6 +279,41 @@ def _dump(item) -> dict[str, Any]:
     return item.model_dump(mode="json")
 
 
+class DocumentsChosen(BaseModel):
+    file_ids: list[UUID] = Field(min_length=1, max_length=100)
+
+
+@router.get("/documents", response_model=ApiResponse[list[dict[str, Any]]])
+async def chosen_documents(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The documents the researcher chose and what became of each (``status``: ``not_read``,
+    ``read``, ``quoted``, ``set_aside`` with ``why_not_used``, ``gone``)."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    record = await store.load(db, workspace)
+    return ok(await documents.of_study(db, workspace, record))
+
+
+@router.post("/documents", status_code=201, response_model=ApiResponse[list[dict[str, Any]]])
+async def add_documents(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: DocumentsChosen,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """Choose more documents for the open Run; the answer is every chosen document."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    async with study_writes(request.app.state, workspace.id) as writes:
+        held = await writes.get(Workspace, workspace.id, with_for_update=True)
+        await documents.add(writes, held, body.file_ids, actor_user_id=principal.user.id)
+        return ok(await documents.of_study(writes, held, await store.load(writes, held)))
+
+
 @router.get("/studio-summary", response_model=Item)
 async def read_studio_summary(
     project_id: UUID,
@@ -476,7 +511,9 @@ async def propose_question(
         )
         return _dump(made)
 
-    return ok(await _run(request, workspace, principal, work))
+    made = await _run(request, workspace, principal, work)
+    await survey.question_proposed(request.app.state, workspace, principal.user.id)
+    return ok(made)
 
 
 @router.patch("/questions/{question_id}", status_code=201, response_model=Item)

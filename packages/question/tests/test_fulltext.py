@@ -4,6 +4,7 @@ guards refuse (redirect hops included), and an allowed host gives the paper's te
 import httpx
 import pytest
 
+from logos_question.literature import fulltext
 from logos_question.literature.fulltext import (
     Refused,
     Unread,
@@ -18,7 +19,9 @@ PAGE = """<html><head><title>A study</title><script>var secret = 1;</script></he
 <h2>Introduction</h2><p>Remote work is common.</p>
 <h2>Methods</h2><p>We recruited 412 students in 2022 and measured study time.</p>
 <h2>Results</h2><p>Study time was associated with higher grades (r = 0.31).</p>
-<h2>Discussion</h2><p>Limits are many.</p></body></html>"""
+<h2>Discussion</h2><p>Limits are many. The students chose for themselves whether to stay at home,
+and those who did had more hours free, so the grades may follow the hours and not the place.</p>
+</body></html>"""
 HTML = {"content-type": "text/html; charset=utf-8"}
 
 
@@ -50,6 +53,13 @@ async def _no_dns(host: str) -> list[str]:
 
 def page(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, text=PAGE, headers=HTML)
+
+
+async def test_a_page_that_checks_for_robots_is_no_text():
+    def check(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<p>Checking your browser first</p>", headers=HTML)
+
+    assert (await fetch(check))[0] is None
 
 
 async def test_an_allowed_host_gives_the_whole_paper_without_the_page_around_it():
@@ -174,3 +184,18 @@ async def test_every_open_address_is_tried_and_the_pdf_a_page_names_is_followed(
         await read_open(["https://a.org/x.pdf", "https://c.org/y"], one)
     with pytest.raises(Unread, match="no source gives an open copy"):
         await read_open([], one)
+
+
+async def test_an_article_of_pubmed_central_is_read_where_programs_are_let_in():
+    asked = []
+
+    async def shut(url: str) -> str:
+        asked.append(url)
+        if "efetch" in url:
+            raise fulltext.Unread("a page, not a PDF", page="the whole article")
+        raise fulltext.Unread("a page with no text")
+
+    page = "https://pmc.ncbi.nlm.nih.gov/articles/PMC2698939/"
+    ((url, text),) = await fulltext.read_open([page], shut)
+    assert text == "the whole article" and url.endswith("db=pmc&id=2698939&retmode=xml")
+    assert len(asked) == len(set(asked)) == 3

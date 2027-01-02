@@ -92,6 +92,27 @@ async def _plan(harness: Harness, client) -> SimpleNamespace:
     return made
 
 
+async def test_design_begins_when_its_run_does_if_the_question_came_before_one(harness: Harness):
+    """Live run 0102-081802-a144: the question was accepted 0.3 seconds before the Run opened, and
+    Design never began."""
+    async with harness.client() as client:
+        made = await _designed_from_handoff(harness, client)
+        design, s = made.design["id"], made.s
+        await quiet(harness)  # what the acceptance started has looked, and found no Run
+        before = [r.kind for r in await records(harness, design)]
+        started = await client.post(
+            f"{s.base}/{design}/runs", json={"title": "Design"}, headers=s.headers
+        )
+        assert started.status_code == 201, started.text
+        await quiet(harness)
+        found = await records(harness, design)
+    assert initiative.ASKED not in before
+    assert next(r for r in found if r.kind == initiative.ASKED).payload["summary"] == (
+        "Question package received."
+    )
+    assert "turn.started" in [r.kind for r in found]
+
+
 async def _hand_on_again(harness: Harness, made, change, drop: str = "", **pins) -> tuple:
     """The question published again with ``change`` made to its main hypothesis and its question."""
     await quiet(harness)

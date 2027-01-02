@@ -185,6 +185,13 @@ def on_columns(record: StudyRecord, columns: Any, cited: Any) -> dict[str, str]:
     return out
 
 
+def amounts(record: StudyRecord) -> frozenset[str]:
+    """The columns of the data handed on that hold an amount; none where its package was frozen
+    before it said so."""
+    facts = getattr(record, "facts", None) or facts_of(record)
+    return frozenset(facts.get("amounts") or ())
+
+
 def package_ids(record: StudyRecord) -> set[str]:
     """Every item of the data handoff that has an id (a look, a limitation, an answer about
     timing as well as a finding): what a question may say it rests on."""
@@ -573,7 +580,7 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
     lines += [
         f"hypothesis {h.id}: {said}"
         for h in proposals.hypotheses(record)
-        for said in rules.against_pilot(h)
+        for said in rules.against_pilot(h, amounts(record))
     ]
     for step in (getattr(record, "facts", None) or {}).get("cleaning") or []:
         lines.append(cleaned(step))
@@ -636,7 +643,8 @@ def timing_columns(subject: str) -> list[str]:
 def stated(known: Known) -> list[str]:
     """What is known of the study beside its rows, each beside the words it was read from, and
     what another person or a source says against it."""
-    whose = {"said": "read from what the researcher said", "sourced": "a source says",
+    whose = {"said": "read from what the researcher said",
+             "sourced": "the assistant read it from this quote of a source",
              "assumed": "nobody confirmed it; the assistant's reason",
              "not_known": "asked, they said"}  # fmt: skip
     together: dict[str, list[str]] = {}  # the same words of several columns are told once

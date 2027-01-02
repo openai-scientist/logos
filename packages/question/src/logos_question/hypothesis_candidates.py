@@ -251,9 +251,12 @@ def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, 
     return result
 
 
-def ungrown(record: StudyRecord, question_id: str) -> list[dict[str, Any]]:
-    """The current candidates of the question, or of none yet, no hypothesis grew from: the other
-    explanations a study thought of, which stay out of its test unless somebody takes them up."""
+def ungrown(record: StudyRecord, question_id: str | None = None) -> list[dict[str, Any]]:
+    """The current candidates no hypothesis grew from, of every question or of one and of none
+    yet: the other explanations a study thought of, which stay out of its test unless somebody
+    takes them up."""
     grown = {ref for h in record.items(Hypothesis) for ref in h.based_on}  # type: ignore[attr-defined]
-    drafts = [*view(record, question_id), *(c for c in view(record) if not c["question"])]
+    drafts = view(record)
+    if question_id is not None:
+        drafts = [*view(record, question_id), *(c for c in drafts if not c["question"])]
     return [c for c in drafts if c["current"] and not {c["id"], *c["based_on"]} & grown]

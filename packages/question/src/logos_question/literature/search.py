@@ -20,6 +20,7 @@ from logos_question.literature.models import (
 )
 from logos_question.literature.providers.arxiv import ArxivProvider
 from logos_question.literature.providers.crossref import CrossrefProvider
+from logos_question.literature.providers.europepmc import EuropePmcProvider
 from logos_question.literature.providers.http import ProviderError
 from logos_question.literature.providers.openalex import OpenAlexProvider
 from logos_question.literature.providers.semantic_scholar import SemanticScholarProvider
@@ -189,7 +190,7 @@ class MultiSourceSearch:
         only: Collection[str] | None = None,
     ) -> SearchReport:
         """The citations of the seeds, a (record id, DOI) each: for every direction
-        (``references`` or ``cited_by``) the papers a source that can follow citations returns.
+        (``references`` or ``cited_by``) the papers of the first source that has any.
         Each request is a query named ``<direction>:<record id>`` in the report, like a search
         string, so the log and the screening treat the papers as any found by a search. ``only``
         names the sources that may be asked; None: all. ``report.held`` says how many papers the
@@ -213,6 +214,8 @@ class MultiSourceSearch:
                 gate: asyncio.Semaphore = gate,
             ):
                 query = f"{direction}:{record_id}"
+                if any(report.ranked[query].values()):
+                    return
 
                 async def fetch() -> list[Paper]:
                     papers, report.held[query] = await provider.related(doi, direction, limit)
@@ -356,6 +359,8 @@ def build_literature(
             )
         elif name == "crossref":
             providers.append(CrossrefProvider(http, **common))
+        elif name == "europepmc":
+            providers.append(EuropePmcProvider(http, **common))
         elif name == "semantic_scholar":
             providers.append(
                 SemanticScholarProvider(

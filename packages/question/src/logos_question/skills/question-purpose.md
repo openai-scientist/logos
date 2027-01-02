@@ -12,13 +12,12 @@ do.
 
 ## Find the goal, then propose it
 
-Read the brief, the documents and the data handoff. When they say what the researcher wants, record
-it in their words (`question_write_purpose`) and go on. When they do not, work out what the table
-could tell someone that they would act on, and put the most useful goal to them as your reading:
-what the table holds, what they could do with the answer, and what you are unsure of. "This table
-suits best finding which clients come back; you could use it to choose where to advertise. Is that
-what you need?" A newcomer can answer that at once; "what is your research goal?" they cannot.
-Name another goal only when the table serves it as well.
+Read the brief, what they said and answered in the data stage, the documents and the data handoff.
+When these say what the researcher wants, record it in their words (`question_write_purpose`) and
+go on. When they do not, ask what only they know in one `ask_researcher` with no options: what they
+have seen themselves that made them wonder, and what they could really do or change. A newcomer can
+answer that at once; "what is your research goal?" they cannot. When they have nothing to tell, put
+the goal the table serves best to them as your reading, with what they could do with the answer.
 
 Look for what answer A and answer B would each lead to. When both lead to the same action the
 question carries no information: say so kindly, and look for one that does.

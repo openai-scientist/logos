@@ -17,6 +17,7 @@ from logos_question.literature.models import (
     normalise_doi,
     open_first,
 )
+from logos_question.literature.providers.europepmc import full_text_url
 from logos_question.literature.providers.http import (
     CircuitBreaker,
     ProviderError,
@@ -210,6 +211,8 @@ def parse_work(item: dict[str, Any]) -> Paper:
         access.get("oa_url"),
         *(place.get("landing_page_url") for place in places),
     ]
+    # the open text a public archive holds answers where a publisher's site refuses a program
+    copies.append(full_text_url(" ".join(str(u) for u in (ids.get("pmcid"), *copies) if u)))
     return Paper(
         oa_urls=tuple(open_first(copies)) if access.get("is_oa") is True else (),
         paper_id="",

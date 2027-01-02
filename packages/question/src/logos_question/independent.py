@@ -1,9 +1,9 @@
 """The independent review of a question Workspace, as code checks it: the sample the reviewer
-screens blind, the agreement of its screening with the review's, the studies it expected that the
-review does not hold, and the adjudication of each finding it makes.
+screens blind, the agreement of its screening with the review's, and the adjudication of each
+finding it makes.
 
 The reviewer is another model and reads only the record. It works in two runs (the platform's
-``question.critic``): a blind analysis from the purpose, the data and its own searches, committed
+``question.critic``): a blind analysis from the purpose and the data, committed
 as a ``BlindReview`` before it reads anything of the assistant's; then a comparison with the
 assistant's work. Code then decides what can be decided without a model:
 
@@ -13,10 +13,9 @@ assistant's work. Code then decides what can be decided without a model:
 - a ``claim`` finding reads what the ceiling rules say of its question (``code``);
 - a blocking finding names the integrity rule it breaks and says what clears it (``clear_when``),
   or it does not block;
-- each study the reviewer expected and the review does not hold is a ``missed_study`` finding
-  (found by a search but not screened, or never found), and each paper of the sample screened the
-  other way a ``screening`` finding: facts code counted (``by="code"``), never blocking by
-  themselves; the reviewer's own findings say when one changes an answer.
+- each paper of the sample screened the other way is a ``screening`` finding: a fact code
+  counted (``by="code"``), never blocking by itself; the reviewer's own findings
+  say when one changes an answer.
 """
 
 from __future__ import annotations
@@ -111,46 +110,11 @@ def agreement(record: StudyRecord, blind: BlindReview) -> Agreement:
     )
 
 
-def _subject(record: StudyRecord, on: list[str]) -> str:
-    """What a finding on the review as a whole is about: its protocol, else the first subject."""
-    protocol = studies.protocol(record)
-    return protocol.id if protocol is not None else on[0]
-
-
-def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Objection]:
-    """The findings code counts from the blind analysis: each expected study the review does not
-    hold, and each sampled paper screened the other way."""
+def counted(record: StudyRecord, blind: BlindReview) -> list[Objection]:
+    """The findings code counts from the blind analysis: each sampled paper screened the other
+    way."""
     out: list[Objection] = []
     found = studies.found(record)
-    status = studies.statuses(record)
-    for expected in blind.expected:
-        paper = expected.paper
-        if _card_of(record, paper) is not None:
-            continue
-        held = found.get(paper.id) or next(
-            (p for p in found.values() if studies._same_study(p, paper)), None
-        )
-        rounds = [] if held is None else studies.rounds_of(record, held.id)
-        if held is None:
-            where = "no search of the review found it"
-        elif status.get(held.id) == studies.EXCLUDED:
-            where = "the review found it and set it aside" + (
-                f" (screened at {', '.join(rounds)})" if rounds else ""
-            )
-        elif rounds:
-            where = (
-                f"the review found it and passed it at {', '.join(rounds)}, but took no evidence "
-                "from it"
-            )
-        else:
-            where = "a search of the review found it but it was never screened"
-        cited = f"{paper.title}" + (f" (doi {paper.doi})" if paper.doi else "")
-        out.append(Objection(
-            subject=_subject(record, on), check="missed_study",
-            text=f"The reviewer expects {cited} in this review ({expected.why}); {where}.",
-            severity="medium", blocking=False, evidence=[paper.id], by="code",
-            clear_when="screen it, or say why it is outside the review's scope",
-        ))  # fmt: skip
     lines = screening.lines(record)
     for screen, made, kept in _decided(record, blind):
         if kept == screen.included:
@@ -185,8 +149,9 @@ def known_ids(record: StudyRecord, blind: BlindReview | None, data: DataView | N
 
 
 #: The addresses ``read_input`` lists and reads back: a document, a
-#: decision or limitation of the record by its seq, an input pinned to the Run.
-CONTEXT_REF = re.compile(r"(record:\d+|doc:[0-9a-f]+|input:[0-9a-f-]{36}(@\d+)?)")
+#: record of a Workspace by its seq (older ones leave the Workspace out), an input
+#: pinned to the Run.
+CONTEXT_REF = re.compile(r"(record:([a-z]+:)?\d+|doc:[0-9a-f]+|input:[0-9a-f-]{36}(@\d+)?)")
 
 
 def opened(record: StudyRecord, data: DataView | None, refs: Iterable[str]) -> list[str]:

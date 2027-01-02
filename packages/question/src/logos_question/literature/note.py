@@ -17,7 +17,7 @@ from logos_data.record import StudyRecord
 from logos_question import cards, studies, synthesis
 from logos_question.literature import screening
 from logos_question.literature import work as review_work
-from logos_question.objects import Applies, Bearing, FoundPaper, RiskOfBias, Stance
+from logos_question.objects import Applies, Bearing, FoundPaper, Need, RiskOfBias, Stance
 
 Read = Literal["title", "abstract", "full_text"]
 
@@ -32,7 +32,8 @@ class PaperFinding(BaseModel):
     )
     claim: str = Field(
         min_length=1,
-        description="The result in one sentence.",
+        description="The result in one sentence, in plain words: the card that offers the "
+        "question shows it to the researcher.",
     )
     direction: Literal["supports", "against", "mixed", "null", "not_tested", "unclear"]
     population: str = "unclear"
@@ -42,6 +43,13 @@ class PaperFinding(BaseModel):
     effect: str = Field(default="", description="Its size, as the paper gives it.")
     uncertainty: str = Field(default="", description="Its interval or p value, as given.")
     applicability: str = ""
+    answers: list[Need] = Field(
+        default=[],
+        description="What this study needs that the result gives. closest: of all you found, the "
+        "study nearest to this comparison and outcome. size: how large the same or a like "
+        "difference was. explains: what drives the outcome, or what else could make the "
+        "difference. Empty when it gives none: a paper on the topic is not yet an answer.",
+    )
 
 
 class PaperAppraisal(BaseModel):

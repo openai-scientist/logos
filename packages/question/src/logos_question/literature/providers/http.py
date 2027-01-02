@@ -133,6 +133,7 @@ async def request_with_retry(
     *,
     provider: str,
     params: dict[str, Any] | None = None,
+    json: Any = None,
     headers: dict[str, str] | None = None,
     max_retries: int = 3,
     timeout: float = 30.0,  # noqa: ASYNC109 - forwarded to httpx, not an asyncio timeout
@@ -156,7 +157,7 @@ async def request_with_retry(
             await spacer.wait()
         try:
             response = await client.request(
-                method, url, params=params, headers=headers, timeout=timeout
+                method, url, params=params, json=json, headers=headers, timeout=timeout
             )
         except httpx.TimeoutException:
             last_error = f"timeout after {timeout:.0f}s"

@@ -1,5 +1,5 @@
 """The literature search of a question Workspace, held to the sources and the years its
-configuration gives, for the agent and its reviewer alike."""
+configuration gives, for the agent and the survey alike."""
 
 from __future__ import annotations
 
@@ -16,6 +16,9 @@ from management.core.config import get_settings
 from management.workspace.configuration import in_use
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
+
+#: the open web among the sources: the model searches it itself, no index is asked
+WEB = "web"
 
 
 @dataclass(frozen=True)
@@ -44,7 +47,7 @@ def _client(app_state) -> LiteraturePort:
             "semantic_scholar": settings.logos_semantic_scholar_api_key,
         }
         port = app_state.question_literature = build_literature(
-            SearchSettings(tuple(CATALOGUE["literature.sources"].default)),
+            SearchSettings(tuple(s for s in CATALOGUE["literature.sources"].default if s != WEB)),
             api_keys={name: key.get_secret_value() for name, key in keys.items() if key},
         )
     return port
@@ -52,12 +55,14 @@ def _client(app_state) -> LiteraturePort:
 
 @dataclass(frozen=True)
 class Literature:
-    """What this Workspace may ask: ``sources``, and for a search the papers from ``year_min``
-    on (0: any). A paper asked for by its DOI or by a citation is taken whatever its year."""
+    """What this Workspace may ask: ``sources``, the open ``web`` or not, and for a search the
+    papers from ``year_min`` on (0: any). A paper asked for by its DOI or by a citation is taken
+    whatever its year."""
 
     port: LiteraturePort
     sources: tuple[str, ...]
     year_min: int
+    web: bool = True
 
     async def search(
         self, queries: Sequence[str], *, limit: int, year_min: int = 0
@@ -88,4 +93,6 @@ class Literature:
 async def literature_of(app_state, workspace_id: UUID) -> Literature:
     async with study_reads(app_state, workspace_id) as db:
         used = await in_use(db, await db.get(Workspace, workspace_id))
-    return Literature(_client(app_state), tuple(used["literature.sources"]), used.year_min)
+    named = used["literature.sources"]
+    return Literature(_client(app_state), tuple(s for s in named if s != WEB), used.year_min,
+                      web=WEB in named)  # fmt: skip

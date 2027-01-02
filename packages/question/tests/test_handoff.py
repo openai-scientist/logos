@@ -128,6 +128,30 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     assert first["uncertainty"] == []  # stated before looking, no direction claimed
 
 
+def test_a_part_of_the_question_no_hypothesis_covers_is_said_and_stops_nothing():
+    """The run of 30/12 on students: three habits chosen, one handed on, and nobody was told."""
+    record = MemoryRecord()
+    asked = {"x": ["study_hours", "group_study", "job"], "y": ["grade"]}
+    main = record.append(_question("Which habits go with the grade?", "associate", main=True,
+                                   chosen_by="person:lan", targets=asked))  # fmt: skip
+    _theory_citation(record)
+    held = {"x": ["group_study"], "y": ["grade"], "covariates": ["study_hours", "job"]}
+    record.append(
+        _hypothesis(main, "Group study goes with a higher grade.").model_copy(
+            update={"columns": held}
+        )
+    )
+    said = "the question also asks about job, study_hours, and no hypothesis says"
+    assert [x for x in handoff(record, data_version="dv-1")["limitations"] if said in x]
+    record.append(
+        _hypothesis(main, "Hours and a job go with it too.").model_copy(
+            update={"id": "hypothesis-2", "columns": {**asked, "x": ["study_hours", "job"]}}
+        )
+    )
+    assert not any("also asks about" in x
+                   for x in handoff(record, data_version="dv-1")["limitations"])  # fmt: skip
+
+
 def test_a_handoff_no_longer_stands_once_what_it_handed_changed():
     record = MemoryRecord()
     main = record.append(_question("Does work lower the GPA?", main=True, chosen_by="person:dat"))

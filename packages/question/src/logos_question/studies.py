@@ -15,10 +15,16 @@
 
 from __future__ import annotations
 
+import statistics
 from collections import Counter
+from collections.abc import Iterable
 from typing import Any
 
+from logos_data import statements
+from logos_data.reads import normal
 from logos_data.record import StudyRecord
+from logos_data.statements import known_of
+from logos_question import families
 from logos_question.cards import current as current_cards
 from logos_question.cards import document_type
 from logos_question.literature.models import (
@@ -31,20 +37,32 @@ from logos_question.literature.models import (
 from logos_question.objects import (
     Appraisal,
     Decision,
+    EvidenceFinding,
     ExtractionLimit,
     FoundPaper,
     FullText,
+    Gap,
     ProposedSources,
     Protocol,
+    Question,
     ScreeningDecision,
     SearchRun,
     SourceCard,
+    Survey,
     UnreadText,
 )
 
 #: The status of a found paper: kept, set aside, or not screened (yet).
 INCLUDED, EXCLUDED, NOT_SCREENED = "included", "excluded", "not_screened"
 LITERATURE_SCOPE = "literature_scope"
+#: The subject of the note on the review as a whole; a note on one need has the need as its subject.
+WHOLE = "literature"
+#: What the study needs of earlier work, in words.
+NEEDS: dict[str, str] = {
+    "closest": "the study closest to this comparison and outcome, and how this one differs",
+    "size": "how large the difference was where others measured it",
+    "explains": "what drives the outcome and what else could make the difference",
+}
 
 
 def corpus_basis(record: StudyRecord) -> list[str]:
@@ -71,7 +89,7 @@ def scope_note(record: StudyRecord, *, reason: str, by: str) -> Decision:
     return record.append(
         Decision(
             stop=LITERATURE_SCOPE,
-            subject="literature",
+            subject=WHOLE,
             choice="scope_only",
             reason=reason.strip(),
             by=by,
@@ -86,10 +104,290 @@ def scoped(record: StudyRecord) -> Decision | None:
         (
             item
             for item in reversed(list(record.items(Decision)))
-            if item.stop == LITERATURE_SCOPE and item.based_on == basis
+            if item.stop == LITERATURE_SCOPE and item.subject == WHOLE and item.based_on == basis
         ),
         None,
     )
+
+
+def not_found(record: StudyRecord, *, need: str, searched: str, by: str) -> Decision:
+    """That a need of the study was looked for and not found, with how. It stands beside the
+    nearest thing found (``based_on``) until a later result answers the need."""
+    if not searched.strip():
+        raise ValueError(f"say how you looked for {NEEDS[need]}: the words and the sources")
+    return record.append(
+        Decision(stop=LITERATURE_SCOPE, subject=need, choice="not_found", reason=searched.strip(),
+                 by=by, based_on=[f.id for f in answered(record)[need]])
+    )  # fmt: skip
+
+
+def answered(record: StudyRecord) -> dict[str, list[EvidenceFinding]]:
+    """What the kept studies found for each need of ``NEEDS``."""
+    kept = {c.id for c in current_cards(record) if c.included}
+    findings = [f for f in record.items(EvidenceFinding) if f.card in kept]
+    return {need: [f for f in findings if need in f.answers] for need in NEEDS}
+
+
+def looked_for(record: StudyRecord) -> dict[str, str]:
+    """The needs said to be looked for and not found, with how, while nothing since answers them."""
+    has = answered(record)
+    return {
+        d.subject: d.reason for d in record.items(Decision)
+        if d.stop == LITERATURE_SCOPE and d.subject in NEEDS
+        and d.based_on == [f.id for f in has[d.subject]]
+    }  # fmt: skip
+
+
+def owed(record: StudyRecord) -> list[str]:
+    """The needs neither a kept study answers nor a search was said to miss."""
+    has, missed = answered(record), looked_for(record)
+    return [need for need in NEEDS if not has[need] and need not in missed]
+
+
+def told(finding: dict[str, Any], study: str) -> str:
+    """What one earlier study found, as the hypothesis and the plan are told it."""
+    size = ", ".join(x for x in (finding.get("effect"), finding.get("uncertainty")) if x)
+    fits = f" Carries over: {finding['applicability']}" if finding.get("applicability") else ""
+    return f"{study}: {finding['claim']}" + (f" Size: {size}." if size else "") + fits
+
+
+def asked_now(record: StudyRecord) -> Question | None:
+    """The question the study asks now: the one chosen, else the one last surveyed, else the one
+    opened first."""
+    from logos_question.phases import current_questions
+
+    open_ = current_questions(record)
+    surveyed = (q for s in reversed(list(record.items(Survey))) for q in open_ if speaks_for(s, q))
+    return next((q for q in open_ if q.main), None) or next(surveyed, None) or next(
+        iter(open_), None)  # fmt: skip
+
+
+def survey_of(record: StudyRecord, question: Question | None = None) -> Survey | None:
+    """The last survey of what is known (``literature.survey``) that speaks for ``question``, else
+    for the one the study asks now."""
+    now = question or asked_now(record)
+    return next((s for s in reversed(list(record.items(Survey))) if speaks_for(s, now)), None)
+
+
+def speaks_for(survey: Survey, question: Question | None) -> bool:
+    """Whether what a survey says holds for ``question``."""
+    return question is None or _same(survey.asked, survey.of, survey.outcome, survey.compared,
+                                     question)  # fmt: skip
+
+
+def same_study(a: Question, b: Question) -> bool:
+    """Whether a survey of ``a`` would speak for ``b``."""
+    return _same(a.text, a.id, families.outcomes(a.targets), families.compared(a.targets), b)
+
+
+def _same(asked: str, of: str, outcome: list[str], sides: list[str], question: Question) -> bool:
+    """The same outcome and comparison or, where one side names no outcome, the same question or
+    a rewording of it."""
+    theirs = families.outcomes(question.targets)
+    if theirs and outcome:
+        return sorted(theirs) == sorted(outcome) and families.compared(question.targets) == sides
+    return normal(asked) == normal(question.text) or of in {question.id, *question.based_on}
+
+
+def papers_kept(record: StudyRecord) -> set[str]:
+    return {c.paper for c in current_cards(record) if c.included and c.paper}
+
+
+def data_of(record: StudyRecord) -> str:
+    """The version of the data the study stands on now, empty where it has none."""
+    return str((getattr(record, "facts", None) or {}).get("version") or "")
+
+
+def expected(record: StudyRecord, question: Question | None = None) -> dict[str, Any] | None:
+    """The size earlier studies make one expect, in the outcome's own unit: the range of those the
+    survey could put in it, each with its step, and those it left out."""
+    if (made := survey_of(record, question)) is None:
+        return None
+    kept = {c.id for c in current_cards(record) if c.included}
+    stand = {f.id for f in record.items(EvidenceFinding) if f.card in kept}
+    if not (sizes := [s for s in made.sizes if s.finding in stand]):
+        return None
+    whole = len(sizes) == len(made.sizes)
+    depth = {f.id: f.evidence_depth for f in record.items(EvidenceFinding)}
+    brief = sum(depth.get(s.finding) == "abstract" for s in sizes)
+    # said by code of the range as it stands now, whatever the model said when it was weighed
+    since = [
+        f"{brief} of the {len(sizes)} studies behind the range were read by their abstract alone."
+        if brief else "",
+        "The data changed since these sizes were worked out: survey again for new ones."
+        if made.data and made.data != data_of(record) else "",
+    ]  # fmt: skip
+    return {
+        "unit": made.unit,
+        "above_zero": made.above_zero,
+        "outcome": made.outcome,
+        "compared": made.compared,
+        "low": min(s.low for s in sizes),
+        "high": max(s.high for s in sizes),
+        # the ends of many studies are their two oddest: the middle one is told beside them
+        "middle": statistics.median((s.low + s.high) / 2 for s in sizes) if len(sizes) > 3
+        else None,
+        "from": [s.model_dump() for s in sizes],
+        "left_out": made.left_out,
+        # said of a range one of whose studies was set aside since
+        "against_what_matters": made.against_what_matters if whole else "",
+        # an abstract tells the result and not how it was come by
+        "trust": "weak" if not whole or since[1] or brief == len(sizes) else made.trust,
+        "why": " ".join(x for x in (
+            made.trust_why if whole else "A study behind the range was set aside since.", *since)
+            if x),
+    }
+
+
+def _between(low: float, high: float) -> str:
+    a, b = f"{low:.3g}", f"{high:.3g}"
+    return f"about {a}" if a == b else f"{a} to {b}"
+
+
+def expected_told(size: dict[str, Any] | None) -> list[str]:
+    """The expected size as the hypothesis and the plan are told it: a line for each study."""
+    if not size:
+        return []
+    return [
+        f"In this outcome's own unit ({size['unit']}), {s['study']} makes one expect "
+        f"{_between(s['low'], s['high'])} "
+        f"(from {' and '.join(dict.fromkeys((s['low_from'], s['high_from'])))}). "
+        f"{s['how']} Trust in the range: {size['trust']}. {size['why']}"
+        for s in size["from"]
+    ]
+
+
+def known_before(record: StudyRecord) -> list[str]:
+    """What the kept studies found of the size of the difference and of what explains it."""
+    has = answered(record)
+    each = {f.id: f for f in [*has["size"], *has["explains"]]}
+    return [*expected_told(expected(record)), *(told(f.model_dump(), f.card)
+                                                for f in each.values())]  # fmt: skip
+
+
+def closest(
+    record: StudyRecord, *, most: int = 9, first: Iterable[str] = ()
+) -> list[dict[str, str]]:
+    """The kept studies that answer a need, the closest first, as the person who chooses the
+    question is told them: which, what it found (``most`` results), where to read it, and what
+    this study adds to it (the gap that rests on it). ``first``: the cards to begin with."""
+    kept = {c.id: c for c in current_cards(record)}
+    replaced = {g.replaces for g in record.items(Gap) if g.replaces}
+    rests = [(g, {*g.based_on, *g.justification.established_by})
+             for g in record.items(Gap) if g.justification and g.id not in replaced]  # fmt: skip
+    papers, out = found(record), dict[str, dict[str, str]]()
+    of: Counter[str] = Counter()
+    told = dict.fromkeys([*first, *(f.card for need in answered(record).values() for f in need)])
+    for f in (f for card in told for f in record.items(EvidenceFinding) if f.card == card):
+        card = kept[f.card]
+        paper = papers.get(card.paper)
+        year = paper.year if paper else None
+        said = out.setdefault(
+            f.card, {"study": f"{card.title} ({year})" if year else card.title, "found": ""}
+        )
+        if of[f.card] >= most:
+            continue
+        of[f.card] += 1
+        said["found"] += f"{' ' if said['found'] else ''}{f.claim}" + (
+            f" ({f.effect})" if any(c.isdigit() for c in f.effect) else ""
+        )
+        if at := (f"https://doi.org/{paper.doi}" if paper.doi else paper.oa_url) if paper else "":
+            said["read_at"] = at
+        if adds := [g.justification.contribution for g, on in rests if {f.card, f.id} & on]:
+            said["this_study_adds"] = adds[-1]
+    return list(out.values())
+
+
+def known_said(
+    record: StudyRecord, question: Question | None = None, matters: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """What a survey concludes, as the person who chooses the question reads it: what is settled
+    and what is not, the difference to expect beside the one that matters to them, what else they
+    could ask, and what turned out to be answered already. The steps and numbers behind it stay on
+    the record. ``matters``: the smallest difference that matters where it is settled on the same
+    card, else as the record has it."""
+    if (made := survey_of(record, question)) is None or not (
+        made.settled or made.openings or made.closed
+    ):
+        return None
+    size = expected(record, question)
+    # a study set aside since takes what was said of its size with it
+    none = {"against_what_matters": "", "why": ""} if made.sizes else {
+        "against_what_matters": made.against_what_matters, "why": made.trust_why}  # fmt: skip
+    told = size or none
+    given = statements.size(known_of(record), made.outcome)
+    matters = matters or (given.value if given else None) or {}
+    beside = told["against_what_matters"]
+    # a sentence about another threshold than the one that stands now is not said
+    noted = made.mattered
+    if size and noted is not None and matters.get("amount") != noted.get("amount"):
+        beside = matters and (  # nobody gave one: nothing is said of it
+            f"The smallest difference that matters ({matters['amount']:g} {matters['unit']}) was "
+            "given after these studies were weighed: set it beside the range.")  # fmt: skip
+    said = {
+        "for_the_question": made.asked,
+        "beside_what_matters": beside,
+        "above_zero_means": size and size["above_zero"],
+        "expect": size and f"{_between(size['low'], size['high'])} {size['unit']}" + (
+            f"; the middle one of {len(size['from'])} studies is about {size['middle']:.3g}"
+            if size["middle"] is not None else ""),
+        "how_far_to_trust": told["why"],
+        "settled": made.settled,
+        "not_settled": made.unsettled,
+        "you_could_add": made.closed and (
+            "Nobody could open these. If you can get one, add its PDF to this question's "
+            "documents and ask to survey again: " + "; ".join(made.closed)),
+        "could_also_ask": [
+            {"question": o.question, "if_yes": o.if_yes, "if_no": o.if_no,
+             **({"not_checked": o.why} if o.status == "untested" else {})}
+            for o in made.openings if o.gap
+        ],
+        "answered_already": [f"{o.first} {o.why}" for o in made.openings
+                             if o.status == "answered"],
+    }  # fmt: skip
+    return {k: v for k, v in said.items() if v}
+
+
+def closest_said(
+    record: StudyRecord, question: Question | None = None
+) -> list[dict[str, str]] | str:
+    """What the card of the choice shows of earlier studies: every one the expected size rests on,
+    so none that points the other way is out of sight, up to the first four; of more than eight,
+    the nearest and the two at each end; or how far the review came without one."""
+    of = {f.id: f.card for f in record.items(EvidenceFinding)}
+    size = expected(record, question) or {"from": []}
+    sizes = size["from"]
+    if len(sizes) > 8:
+        ends = sorted(sizes, key=lambda s: s["low"] + s["high"])
+        sizes = [*sizes[:4], *ends[:2], *ends[-2:]]
+    behind = dict.fromkeys(of[s["finding"]] for s in sizes)
+    if told := closest(record, most=2, first=behind):
+        return told[: max(4, len(behind))]
+    if missed := looked_for(record).get("closest"):
+        made = survey_of(record)
+        return " ".join(x for x in (
+            "No study of the same comparison was found.", made.settled if made else "",
+            f"How we looked: {missed}") if x)  # fmt: skip
+    papers, opened = found(record), full_texts(record)
+    if not papers:
+        return "Nobody has looked for earlier studies of this yet."
+    return (
+        f"Papers found: {len(papers)}, opened: {len(opened)}. None is set beside this question "
+        "yet, so whether somebody already answered it is not known."
+    )
+
+
+def earlier_studies(document: dict[str, Any]) -> list[str]:
+    """What the kept studies found of the size of the difference and of what explains the outcome,
+    in the review's words, read from what the question stage handed on."""
+    matrix = (document.get("evidence") or {}).get("matrix") or {}
+    findings, out = matrix.get("findings") or [], expected_told(matrix.get("expected"))
+    for f in findings:
+        if {"size", "explains"} & set(f.get("answers") or []):
+            cite = f.get("citation") or {}
+            named = " ".join(x for x in (cite.get("title"), cite.get("doi")) if x)
+            out.append(told(f, f"An earlier study ({named})"))
+    return list(dict.fromkeys(out))
 
 
 def protocol(record: StudyRecord) -> Protocol | None:

@@ -62,7 +62,10 @@ class Sesoi(BaseModel):
 
 class Expected(BaseModel):
     """What the study's own analysis puts the tested quantity at: the ``estimate`` with its interval
-    (``low`` to ``high``), in the unit of the size that matters, and the run it comes from."""
+    (``low`` to ``high``), in the unit of the size that matters, and the run it comes from. Where
+    an amount is compared, ``step``: how much more of it the three numbers are for. One more of it
+    is seldom what the decision would change: give them for a change that could come about, or for
+    the distance from the first to the third quarter of its values, as the design stage does."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -70,6 +73,7 @@ class Expected(BaseModel):
     low: float
     high: float
     run: str = Field(min_length=1)
+    step: float | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
 
 
 class ColumnSet(BaseModel):
@@ -408,6 +412,12 @@ class Bearing(BaseModel):
     effect: str = ""
 
 
+#: What a study needs of earlier work, each used later: the closest study says what is new here,
+#: a published size is what the plan and the result are read beside, and what explains the outcome
+#: names the mechanism and what must be held equal.
+Need = Literal["closest", "size", "explains"]
+
+
 class EvidenceFinding(Stored):
     claim: str = Field(min_length=1)
     card: str
@@ -426,6 +436,7 @@ class EvidenceFinding(Stored):
     )
     source_version: str = Field(default="", exclude_if=lambda value: not value)
     bears_on: list[Bearing] = Field(default_factory=list, exclude_if=lambda value: not value)
+    answers: list[Need] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class EvidenceComparison(Stored):
@@ -448,6 +459,85 @@ class ExtractionLimit(Stored):
     source_version: str
     reason: str = Field(min_length=1)
     by: str
+
+
+class PublishedSize(BaseModel):
+    """The size one earlier study found, put in this study's own unit by arithmetic code computed
+    again (``low_from``, ``high_from``)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    finding: str
+    study: str
+    low: float
+    high: float
+    low_from: str
+    high_from: str
+    how: str = ""
+
+
+class TriedOpening(BaseModel):
+    """Something earlier studies seemed to leave open, after a search that tried to answer it.
+    ``gap``: the gap written from what was left, empty when none was (``why``). ``status``:
+    answered by a study that was read, standing, given up (dropped), not tested since nobody could
+    look, or unfinished since a step gave no answer."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    first: str
+    gap: str = ""
+    question: str = ""
+    columns: list[str] = []
+    if_yes: str = ""
+    if_no: str = ""
+    why: str = ""
+    status: Literal["answered", "stands", "dropped", "untested", "unfinished"]
+    names_tried: list[str] = []
+    against: list[str] = []
+
+
+class Survey(Stored):
+    """What the literature survey code ran adds up to for one question: which study came nearest,
+    what is settled and what is not, the size to expect in the outcome's own unit, and what is left
+    open once somebody tried to answer it. Each statement names findings the record holds."""
+
+    #: the study's question as it was worded when the survey was made, and as the survey put it
+    asked: str = Field(min_length=1)
+    question: str = Field(min_length=1)
+    #: the question it was made for, with its outcome and what it compares: a survey speaks for a
+    #: question of the same columns, however it is worded
+    of: str = ""
+    outcome: list[str] = []
+    compared: list[str] = []
+    practice: str = ""
+    names: list[str] = []
+    closest: str = ""
+    settled: str = ""
+    unsettled: str = ""
+    unit: str = ""
+    sizes: list[PublishedSize] = []
+    #: sizes that looked usable and were not used, each with why
+    left_out: list[str] = []
+    #: what a size above zero means, naming both groups
+    above_zero: str = ""
+    #: the smallest difference that matters as it stood then (``amount``, ``unit``; empty: none was
+    #: given; None: an older survey, which did not note it), and the data
+    mattered: dict[str, Any] | None = None
+    data: str = ""
+    against_what_matters: str = ""
+    trust: Literal["good", "fair", "weak", "none"] = "none"
+    trust_why: str = ""
+    openings: list[TriedOpening] = []
+    #: papers found, opened, read whole, read in part, read by their abstract and kept, those no
+    #: text could be had of, searches of the web, and the studies a referee who saw nothing of the
+    #: review named, with how many of them it held already
+    counts: dict[str, int] = {}
+    #: papers that matter most and that nobody could open: the person may hold them
+    closed: list[str] = []
+    #: the documents of the study it was given, by the id each is read at
+    documents: list[str] = []
+    limits: list[str] = []
+    by: str = Field(min_length=1)
 
 
 class Gap(Stored):
@@ -505,8 +595,8 @@ class Resolution(Stored):
 #: from the theory and the prediction from the mechanism), ``refutable``, ``confounder`` (a
 #: confounder or rival not named), ``claim`` (above what the design allows), ``measure`` (a column
 #: that does not measure the concept), ``feasible`` (the data cannot answer it), ``other``.
-#: Code adds two: ``missed_study`` (a study the reviewer's own search found and expects, which the
-#: review does not hold) and ``screening`` (a study the reviewer screened the other way).
+#: Code adds ``screening`` (a study the reviewer screened the other way); ``missed_study`` stands
+#: in older records, from before the survey looked for them.
 CriticCheck = Literal[
     "support",
     "chain",
@@ -559,7 +649,7 @@ class Objection(BaseModel):
 
 
 class ExpectedStudy(BaseModel):
-    """A study the reviewer, from its own search, expects any review of this question to hold,
+    """Older records: a study the reviewer expected any review of this question to hold,
     and why: the paper as its source gave it, never a title recalled."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -583,9 +673,9 @@ class BlindScreen(BaseModel):
 class BlindReview(Stored):
     """What the reviewer found before it read the assistant's work, committed (its id is the
     digest of its content) before the comparison: the questions it would ask of this data for this
-    purpose, what the data cannot answer, the rival explanations it expects named, the studies its
-    own searches found that a review should hold, and its screening of a sample of the review's
-    papers. ``basis_sha256``: the research basis it was made on; ``brief_sha256`` and
+    purpose, what the data cannot answer, the rival explanations it expects named, and its
+    screening of a sample of the review's papers. ``basis_sha256``: the
+    research basis it was made on; ``brief_sha256`` and
     ``sample``: the brief it read and the papers it was given to screen, what it saw of the
     study; a later round on the same brief reuses it."""
 
@@ -796,6 +886,7 @@ for _cls in (
     Resolution,
     FullText,
     UnreadText,
+    Survey,
     ScreeningDecision,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

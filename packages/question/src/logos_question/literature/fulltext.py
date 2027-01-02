@@ -28,9 +28,18 @@ import httpx
 
 #: The most bytes of one response read (a larger one is dropped) and the most seconds one fetch may
 #: take with its redirects.
+#: characters under which a page holds no paper, nor what one says
+SHORTEST = 300
 MAX_BYTES, TIMEOUT_SEC = 25_000_000, 30.0
 #: How many characters on each side of a found word a place shows.
 AROUND = 150
+
+#: where the whole text of an article of PubMed Central is given to programs: its own pages are not
+_PMC = re.compile(r"PMC(\d{4,})", re.I)
+_PMC_TEXT = (
+    "https://www.ebi.ac.uk/europepmc/webservices/rest/PMC{}/fullTextXML",
+    "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pmc&id={}&retmode=xml",
+)
 
 _READABLE = ("text/html", "application/xhtml+xml", "text/xml", "application/xml", "text/plain")
 _PDF = "application/pdf"
@@ -231,6 +240,7 @@ async def fetch_sections(
         raise Unread(f"the connection failed ({type(exc).__name__})") from exc
     if not pdf:
         page, named = headed_text(text)
+        page = page if len(page) >= SHORTEST else ""  # a check for robots, a page a script fills
         why = "a page, not a PDF" if page else "a page with no text"
         raise Unread(why, urljoin(url, named) if named else "", page)
     try:
@@ -253,6 +263,8 @@ async def read_open(
         url = waiting.pop(0)
         if url in tried:
             continue
+        if named := _PMC.search(url):
+            waiting += [u for one in _PMC_TEXT if (u := one.format(named[1])) not in tried]
         try:
             if text := await fetch(url):
                 return [(url, text)]

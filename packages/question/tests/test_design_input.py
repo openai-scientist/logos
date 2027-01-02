@@ -124,7 +124,7 @@ def test_a_hypothesis_stated_after_a_look_reaches_design_as_exploration_only():
             "data": {"workspace_id": "data-1", "clean_version_id": "clean-1", "sha256": "a" * 64,
                      "rows": 400, "source": "Licensed", "unit": "one student",
                      "dictionary": [column]},
-            "hypotheses": [{**spec, **origin}],
+            "hypotheses": [{k: v for k, v in {**spec, **origin}.items() if v is not None}],
             "researcher": {"prior_knowledge": "Nothing else."},
         }  # fmt: skip
         return design_input.build(snapshot, fields, at=datetime(2026, 12, 25, tzinfo=UTC))
@@ -134,6 +134,9 @@ def test_a_hypothesis_stated_after_a_look_reaches_design_as_exploration_only():
     for said in ({}, {"origin": {"kind": "exploration"}}):  # left out, code says it
         (target,) = built(**said)["hypotheses"]
         assert target["origin"]["kind"] == "exploration"
+    # no comparison given: the design says what it lacks in words, not a schema in its own
+    (target,) = built(question_type="compare_groups", contrast=None)["hypotheses"]
+    assert target["contrast"]["kind"] == "none"
 
 
 def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
@@ -325,3 +328,40 @@ def test_the_words_of_a_random_assignment_go_with_the_question():
     kept = {**h, "look": "after", "confirm_on": "unseen rows"}
     assert design_input.asked_of({"question": question, "hypotheses": []}, kept)["level"] == (
         "confirmatory")  # fmt: skip
+
+
+def test_what_earlier_studies_found_of_size_and_causes_goes_with_the_question():
+    """139 plans: none was told what the kept studies had found, only how long their table was."""
+    paper = {"title": "Rent and renovation", "doi": "10.1/x"}
+    size = {"claim": "Renovated flats let for more.", "effect": "4%", "uncertainty": "2 to 6%",
+            "applicability": "one city", "answers": ["size"], "citation": paper}  # fmt: skip
+    topic = {"claim": "Many flats are let.", "citation": paper}
+    handed = {"question": {}, "hypotheses": [], "evidence": {"matrix": {"findings": [size, topic]}}}
+    asked = design_input.asked_of(handed, {"id": "H1"})
+    assert asked["earlier_studies"] == [
+        "An earlier study (Rent and renovation 10.1/x): Renovated flats let for more. "
+        "Size: 4%, 2 to 6%. Carries over: one city"
+    ]
+    # a size put in the outcome's own unit goes on as a number the design reads its own beside
+    step = {"finding": "f1", "study": "Rent (2015)", "low": 20.0, "high": 60.0,
+            "low_from": "0.02*1000", "high_from": "0.06*1000", "how": "of the mean rent"}
+    handed["evidence"]["matrix"]["expected"] = {
+        "outcome": ["rent"], "unit": "euro a month", "low": 20.0, "high": 60.0,
+        "from": [step], "left_out": [],
+        "against_what_matters": "around it", "trust": "fair", "why": "one city"}  # fmt: skip
+    first = design_input.asked_of(handed, {"id": "H1"})["earlier_studies"][0]
+    assert "20 to 60" in first and "euro a month" in first and "fair" in first
+    data = {"data": {"dictionary": [{"name": "rent", "kind": "numeric"},
+                                    {"name": "let", "kind": "binary"}]}}  # fmt: skip
+
+    def of(*names, **more):
+        return {"columns": {"outcome": list(names)}, **more}
+
+    assert design_input._published(handed, of("rent"), {}, data) == [
+        {"source": "Rent (2015)", "metric": "mean_difference", "low": 20.0, "high": 60.0,
+         "note": "of the mean rent"}
+    ]  # fmt: skip
+    # of another outcome, a rival or a comparison by amount it is no difference of these groups
+    amount = {"contrast": {"kind": "amount"}}
+    for h, model in ((of("let"), {}), (of("rent", rival=True), {}), (of("rent"), amount)):
+        assert design_input._published(handed, h, model, data) == []

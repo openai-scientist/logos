@@ -1,5 +1,5 @@
-"""The independent review as code checks it: the blind sample, the agreement of the screening,
-the studies the reviewer expected and the review lacks, and the adjudication of each finding."""
+"""The independent review as code checks it: the blind sample, the agreement of the screening
+and the adjudication of each finding."""
 
 from logos_data.record import MemoryRecord
 from logos_question import independent, phases, studies
@@ -81,7 +81,7 @@ def test_the_screening_agreement_and_each_disagreement_are_counted_by_code():
     agreed = independent.agreement(record, blind)
     assert (agreed.n, agreed.agreed, agreed.disagreed) == (4, 3, ["p2"])
     assert agreed.kappa == 0.5
-    found = independent.counted(record, blind, [question.id])
+    found = independent.counted(record, blind)
     assert [(f.check, f.by, f.blocking, f.severity) for f in found] == [
         ("screening", "code", False, "low")
     ]

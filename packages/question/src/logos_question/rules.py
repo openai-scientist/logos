@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Iterable, Mapping
+
 from logos_data.reads import quoted
 from logos_question.data_view import DataView
 from logos_question.families import (
@@ -157,9 +159,11 @@ def direction_of(hypothesis: Hypothesis) -> str | None:
     return hypothesis.prediction or (test.direction if test is not None else None)
 
 
-def against_pilot(hypothesis: Hypothesis) -> list[str]:
+def against_pilot(hypothesis: Hypothesis, amounts: Collection[str] = ()) -> list[str]:
     """What the hypothesis's own numbers say of it, computed from the interval its analysis gave
-    and the size that matters to the researcher: facts for who states it and who reads it."""
+    and the size that matters to the researcher: facts for who states it and who reads it.
+    ``amounts``: the numeric columns. What goes with more of an amount grows with the step taken:
+    it is held against the size for that step alone, and for none when nobody said the step."""
     test, said = hypothesis.test, []
     if test is None:
         return said
@@ -180,12 +184,21 @@ def against_pilot(hypothesis: Hypothesis) -> list[str]:
     if found is None:
         return said
     span = f"{found.run} puts the quantity at {found.estimate:g} ({found.low:g} to {found.high:g})"
+    amount = ", ".join(c for c in compared(hypothesis.columns) if c in amounts)
+    if amount and found.step:
+        span += f" for {found.step:g} more of {amount}"
     against = (direction == "> 0" and found.high < 0) or (direction == "< 0" and found.low > 0)
     if against:
         said.append(f"{span}: the other direction than it predicts")
     if hypothesis.sesoi is None:
         return said
     size = abs(hypothesis.sesoi.value)
+    if amount and not found.step:
+        said.append(
+            f"{span}, and nobody said for how much more of {amount} (expected.step): it is not "
+            f"held against the {size:g} that matters"
+        )
+        return said
     low, high = found.low, found.high
     beyond = (low >= size if direction == "> 0" else high <= -size if direction == "< 0"
               else low >= size or high <= -size)  # fmt: skip
@@ -199,7 +212,12 @@ def against_pilot(hypothesis: Hypothesis) -> list[str]:
         said.append(f"{span}: it predicts short of the {size:g} that matters, {so}")
         return said
     if -size < low and high < size:
-        if hypothesis.form != "equivalence":
+        if hypothesis.form != "equivalence" and amount:
+            said.append(
+                f"{span}, all of it smaller than the {size:g} that matters: too small to matter "
+                f"for a change of {found.step:g}, which says nothing of a larger one"
+            )
+        elif hypothesis.form != "equivalence":
             said.append(
                 f"{span}, all of it smaller than the {size:g} that matters: the answer these rows "
                 "support is that the difference is too small to matter (form equivalence)"
@@ -253,6 +271,16 @@ def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
         return []
     return [f"a {question.family} question needs a hypothesis and {question.id} holds none: state "
             "one with question_propose_hypothesis"]  # fmt: skip
+
+
+def unexpected(
+    targets: Mapping[str, list[str]], hypotheses: Iterable[Mapping[str, list[str]]]
+) -> list[str]:
+    """The columns a question compares (``targets``) and none of its ``hypotheses`` does, each by
+    its columns: a part of what the person chose that no plan would cover. A hypothesis that names
+    none is on the question's own. None while there is no hypothesis: that is ``set_problems``."""
+    held = [set(compared(columns) or compared(targets)) for columns in hypotheses]
+    return [c for c in compared(targets) if c not in set().union(*held)] if held else []
 
 
 def corrected(decisions: list[Decision]) -> set[str]:

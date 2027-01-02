@@ -35,7 +35,7 @@ from logos_question import (
 )
 from logos_question import handoff as core
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView, evidence_ids, standing
+from logos_question.data_view import DataView, amounts, evidence_ids, standing
 from logos_question.design_input import EXPOSURE_ROLES, OUTCOME_ROLES
 from logos_question.feasibility import NEW_DATA, confirm_on
 from logos_question.independent import cohen_kappa
@@ -800,7 +800,7 @@ def _hypotheses(h: Held) -> dict[str, Any]:
              "expected_caveat": _caveat(run) if run else
              "the expected number was not computed on this data version"
              if e and e.run not in evidence_ids(h.record) else None,
-             "against_the_size": "; ".join(rules.against_pilot(x)) or None,
+             "against_the_size": "; ".join(rules.against_pilot(x, amounts(h.record))) or None,
              "quantity": t.quantity if t else None, "rows": t.rows if t else None,
              "supports": t.supports if t else None, "refutes": t.refutes if t else None,
              "undecided": t.undecided if t else None, "decision": t.decision if t else None,
@@ -1004,7 +1004,7 @@ def _t_hypotheses(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
             ))  # fmt: skip
         t = x.test
         if t and t.expected:
-            e, said = t.expected, rules.against_pilot(x)
+            e, said = t.expected, rules.against_pilot(x, amounts(h.record))
             run = next((r for r in h.runs if r.id == e.run), None)
             caveat = _caveat(run) if run else None
             unsettled = any(k in s for s in said for k in ("settle neither", "other direction",

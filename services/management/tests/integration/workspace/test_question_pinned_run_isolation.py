@@ -1,8 +1,17 @@
 """Pinned reads stay on their approved source when another Data run is active."""
 
+from types import SimpleNamespace
 from uuid import UUID
 
+import pytest
+from logos_agent import Refused
+from logos_question import data_view
+from logos_question.objects import Critique, Objection, Resolution
+
+from management.workspace.models import Workspace
+from management.workspace.question import critic, store
 from management.workspace.question.agent import question_toolkit
+from management.workspace.record import Actor, study_writes
 from management.workspace.run_scope import requested_run, studio_read
 from management.workspace.turns import WorkspaceContext
 from tests.integration.workspace.helpers import records
@@ -68,8 +77,45 @@ async def test_pinned_analysis_uses_its_run_with_another_run_active(harness):
             "print(json.dumps({'n': len(t)}))\n",
             1,
             "pilot",
+            method="subgroups",  # named beside code, it does not take the place of the code
         )
         assert result.data["execution_status"] == "succeeded"
         assert result.data["rows"] == 320
         assert requested_run.get() == prior_run and studio_read.get() == prior_studio
         assert len(await records(harness, data["id"])) == before
+
+        # a point of the review is answered on what the data stage handed on, as it was told of
+        actor = Actor("agent", context.user_id, "assistant:test")
+        async with study_writes(harness.app.state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record = await store.load(db, workspace)
+            # from the package as it was published, whose dictionary says no kind of a column
+            assert "age" in data_view.amounts(record) and "city" not in data_view.amounts(record)
+            finding = min(i for i in data_view.package_ids(record) if i.startswith("finding-"))
+            record.append(
+                Critique(
+                    state="done",
+                    model="reviewer",
+                    on=[result.data["run_id"]],
+                    objections=[
+                        Objection(
+                            subject=result.data["run_id"],
+                            check="other",
+                            text="A stronger relation was left aside",
+                            harm="They would act on the weaker one",
+                            clear_when="Say why",
+                            evidence=[finding],
+                        )
+                    ],
+                )
+            )
+            await store.flush(db, workspace, record, actor)
+        given = SimpleNamespace(point="0", answer="limit", reason="Not asked", evidence=[finding])
+        await critic.answer(context, actor, workspace, given, "")
+        given.evidence = ["record:data:999999"]
+        with pytest.raises(Refused, match="not found"):
+            await critic.answer(context, actor, workspace, given, "")
+        async with study_writes(harness.app.state, context.workspace_id) as db:
+            record = await store.load(db, await db.get(Workspace, context.workspace_id))
+        (answered,) = record.items(Resolution)
+        assert answered.evidence == [finding]

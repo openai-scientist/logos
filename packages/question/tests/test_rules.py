@@ -1,3 +1,4 @@
+from logos_data.facts import amounts
 from logos_data.objects import (
     Column,
     DataContext,
@@ -237,3 +238,51 @@ def test_a_look_after_the_statement_leaves_its_label_standing():
     assert rules.labelled(stated, later)
     assert rules.labelled(_hypothesis(_question()), later)  # stated before any look
     assert not rules.labelled(stated.model_copy(update={"looked": ["look-unknown"]}), later)
+
+
+def test_the_amounts_are_read_from_what_the_data_stage_hands_on():
+    """Live (0101-184709): they were read from the dictionary, which says no kind of a column, and
+    no hypothesis could be saved."""
+    record = _record()
+    handed = data_view.facts_of(record)
+    assert data_view.amounts(record) == {"work_hours", "gpa", "year"}
+    record.facts = {**handed, "dictionary": [{"column": "gpa", "meaning": "Mark", "role": None}]}
+    assert data_view.amounts(record) == {"work_hours", "gpa", "year"}
+    record.facts = {"dictionary": [{"column": "gpa"}]}  # a package frozen before
+    assert data_view.amounts(record) == frozenset()
+
+
+def test_a_number_that_names_a_group_is_no_amount():
+    def column(name, storage="int64", distinct=9):
+        return Column(name=name, storage_type=storage, role_suggested="measure", missing=0,
+                      missing_share=0.0, distinct=distinct)  # fmt: skip
+
+    table = [column("age"), column("card", distinct=2), column("city"), column("hours", "object"),
+             column("code", "float64"), column("town", "object")]  # fmt: skip
+    recipe = [{"kind": "map_values", "columns": ["city"], "params": {"mapping": {"1": "Hue"}}},
+              {"kind": "map_values", "columns": ["age"], "params": {"mapping": {"250": 25}}},
+              {"kind": "cast", "columns": ["hours"], "params": {"to": "float"}},
+              {"kind": "cast", "columns": ["code"], "params": {"to": "text"}}]  # fmt: skip
+    assert amounts(table, recipe) == ["age", "hours"]
+
+
+def test_a_slope_is_held_against_the_size_that_matters_only_for_the_step_it_is_given_for():
+    def said(step=None, columns=None, **at):
+        return " ".join(rules.against_pilot(Hypothesis(
+            question="q", form="association", statement="Longer waits go with fewer visits",
+            refuted_if="it is not below zero", look="after", proposed_by="agent:a",
+            prediction="< 0", columns=columns or {"x": ["wait"], "y": ["visits"]},
+            sesoi={"value": 1, "metric": "visits", "source": "the owner", "as_recorded": True},
+            test={"quantity": "visits by wait", "unit": "a customer", "rows": "new",
+                  "supports": "-", "refutes": "+", "undecided": "both",
+                  "expected": {**at, "run": "run-1", **({"step": step} if step else {})}},
+        ), {"wait", "visits"}))  # fmt: skip
+
+    one_minute = {"estimate": -0.25, "low": -0.3, "high": -0.2}
+    assert "not held against the 1" in said(**one_minute)
+    assert "too small" not in said(**one_minute)
+    assert "says nothing of a larger one" in said(1, **one_minute)
+    assert "all of it beyond the 1" in said(6, estimate=-1.5, low=-1.8, high=-1.2)
+    # two groups have no step: as before
+    groups = {"group": ["card"], "measure": ["visits"]}
+    assert "form equivalence" in said(columns=groups, **one_minute)

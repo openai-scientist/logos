@@ -113,3 +113,21 @@ def test_dedup_keeps_distinct_reports_with_the_same_title():
         ]
     )
     assert len(reports) == 2
+
+
+async def test_citations_are_followed_in_the_next_source_only_where_the_first_gave_none():
+    class Cites(_Provider):
+        def __init__(self, name: str, papers: list[Paper]):
+            super().__init__(papers)
+            self.name = name
+
+        async def related(self, doi: str, direction: str, limit: int):
+            self.calls.append({"doi": doi})
+            return ([p for p in self.papers if p.doi != doi], 5) if doi == "10.1000/a" else ([], 0)
+
+    first, second = Cites("one", [_paper("Held", "10.1000/x")]), Cites("two", [])
+    second.papers = [_paper("Late", "10.1000/y")]
+    search = MultiSourceSearch([first, second], inter_query_delay=0)
+    report = await search.chase([("p1", "10.1000/a"), ("p2", "10.1000/b")], ["cited_by"], limit=5)
+    assert [p.title for p in report.papers] == ["Held"]
+    assert [c["doi"] for c in second.calls] == ["10.1000/b"]
