@@ -8,6 +8,7 @@ from logos_design import inputs
 from logos_design.model import Exposure, QuestionType
 from logos_question import design_input
 from logos_question.data_view import stated
+from logos_question.studies import earlier_studies
 from pydantic import BaseModel, ValidationError
 
 from management.core.errors import APIError
@@ -103,9 +104,10 @@ def toolkit(context) -> list[ToolSpec]:
         them whole. A draft in ``hypothesis_candidates`` is an idea nobody tested: a rival to tell
         apart or an exploratory look, never a confirmed one. ``known``: when each column was
         measured and the size that matters, as they stand in the project, each beside the
-        words it was read from. Take it as said; where you doubt that reading of their words, ask
-        once."""
-        found = []
+        words it was read from, and what earlier studies found of the size and the causes. Take it
+        as said; where you doubt that reading of their words, ask once."""
+        found: list[dict[str, Any]] = []
+        earlier: dict[str, None] = {}
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             here = await known(db, workspace.project_id)
@@ -123,6 +125,7 @@ def toolkit(context) -> list[ToolSpec]:
                         continue
                     data = data and {k: v for k, v in data.items() if k != "dictionary"}
                     document, apart = _without_the_record(pinned.document)
+                    earlier |= dict.fromkeys(f"- {x}" for x in earlier_studies(pinned.document))
                     found.append(
                         {"document": document, "apart": apart, "data": data,
                          **({"note": intake.REPLACED}
@@ -131,7 +134,7 @@ def toolkit(context) -> list[ToolSpec]:
         if part and not found:
             raise Refused(f"no part {part}: one of {', '.join(APART)}")
         text = json.dumps(found, ensure_ascii=False, default=str)
-        told = "" if part else "\n".join(stated(here))
+        told = "" if part else "\n".join([*stated(here), *earlier])
         return Result({"inputs": text, "known": told}, words=["inputs", "known", text, told])
 
     @tool(
@@ -165,8 +168,9 @@ def toolkit(context) -> list[ToolSpec]:
             title: The design title, a short line; what passes 120 characters is cut.
             outcome: The outcome's column. A binary one names its ``positive_class`` unless Data
                 did; ``horizon`` says when it is read.
-            contrast: What is compared. Two sides take kind groups; whether an amount goes with
-                the outcome takes kind amount with ``exposure``: never cut the amount into two.
+            contrast: What is compared, always given for a comparison. Two sides take kind groups
+                with the row filters of each side in ``groups``; whether an amount goes with the
+                outcome takes kind amount with ``exposure``: never cut the amount into two.
             origin: Left out for a hypothesis made after looking at the data (exploration).
             hypothesis_id: An approved hypothesis id of the snapshot; when it holds none, the
                 id of its question, which the plan then answers without a prediction. Left out

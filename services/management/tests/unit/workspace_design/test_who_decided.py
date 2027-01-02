@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from management.workspace.design import service
+from management.workspace.design import researcher, service
 from management.workspace.design.service import Design, _decided
 
 START = {"level": "exploration", "outcome": "y", "primary_metric": "risk_difference"}
@@ -82,3 +82,14 @@ def test_a_size_handed_on_is_the_researchers_only_when_the_package_says_so():
     ):
         design.question = SimpleNamespace(hypothesis={"asked": {"sesoi": 0.02, **said}})
         assert "sesoi" not in design.unasked and service.size_from(design) == words
+
+
+def test_a_size_quoted_from_the_researchers_answer_is_not_called_the_assistants_choice():
+    """1230-091149-13f3: they answered 800 dollars, and the first page said nobody confirmed it."""
+    said = ["Pay differs a lot. 800 dollars a month per person. The agency takes a fee."]
+    quote = 'The researcher said: "800 dollars a month per person."'
+    assert researcher.gave(800.0, quote, said)
+    assert researcher.gave(0.05, "They said: 5 more in every 100.", ["5 more in every 100."])
+    assert not researcher.gave(500.0, quote, said)  # another amount
+    assert not researcher.gave(8.0, quote, said)  # eight hundred dollars are no eight
+    assert not researcher.gave(800.0, "800 dollars is a usual fee.", said)  # not their words

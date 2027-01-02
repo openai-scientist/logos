@@ -13,7 +13,7 @@ from typing import Any
 from logos_design import own
 from logos_design.critique import SHOWN
 from logos_design.export import MOST_UNLIKE, _grid, _pairs, _plain, _section, balance_grid
-from logos_design.model import Protocol, RivalCheck
+from logos_design.model import PriorEffect, Protocol, RivalCheck
 from logos_design.parts import drawn, not_in_main, same_unit
 from logos_design.phases import PLAN
 from logos_design.standard import standard_of
@@ -31,9 +31,10 @@ _LABELS = {
     "forks_off": "Extra checks left out",
     "own_methods": "Method written for this study",
     "assignment": "How rows came to be in their group",
+    "drawn_share": "The share the draw was to put in the first group",
     "intercurrent": "Events that change the outcome's meaning",
     "diagram": "What causes what",
-    "prior_evidence": "What published studies found",
+    "prior_evidence": "Published sizes the result is read beside",
     "rival_checks": "How other explanations are checked",
     "population": "Who the result speaks for",
     "outcome": "What is looked at",
@@ -62,7 +63,7 @@ _PART = {
 }
 _LEVEL = {
     "confirmation": "Read on rows whose answer nobody has seen, by a plan fixed before",
-    "exploration": "A lead, not a proof: the answer is not checked on data it has not seen",
+    "exploration": "The best answer this file can give, not checked on data it has not seen",
 }
 
 
@@ -108,12 +109,19 @@ def _arm(p: Protocol, name: str) -> str:
     return _plain(name) if found is None else found.label
 
 
+def _published(e: PriorEffect) -> str:
+    size = f"{e.low:g}" if e.low == e.high else f"{e.low:g} to {e.high:g}"
+    return f"{size} ({e.source}){': ' + e.note if e.note else ''}"
+
+
 def shown(p: Protocol, field: str, value: Any) -> str:
     """A decision in a few words; a column of the table and the researcher's words as written."""
     if value in (None, [], "", {}):
         return "none"
     if field == "groups":
         return f"{value.a_label} against {value.b_label}"
+    if field == "prior_evidence":
+        return "; ".join(_published(e) for e in value)
     if field == "exposure":
         return f"the change with {value.more()}"
     if field == "variables":
@@ -231,6 +239,13 @@ def _unsure(p: Protocol, alone: Sequence[str]) -> list[str]:
         f"{_asked_of(r.kind)}, the question asked for “{r.asked}”; the plan does not say yet."
         for r in open_
     ]
+    for e in d.prior_evidence:
+        below = d.sesoi is not None and max(abs(e.low), abs(e.high)) < d.sesoi
+        found.append(
+            f"A published study puts the size at about {_published(e).rstrip('.')}."
+            + (f" That is less than the smallest difference that matters, {d.sesoi:g}."
+               if below else "")
+        )  # fmt: skip
     sized = any(r.kind == "size" for r in open_)
     if p.question_type in ("compare_groups", "compare_methods") and d.sesoi is None and not sized:
         found.append(
@@ -297,6 +312,7 @@ def brief(
     where the size that matters came from, when it is the question's own; ``locked``: nothing
     is left to try before a lock."""
     p, d = protocol, protocol.decisions
+    asked = (p.question.hypothesis or {}).get("asked") or {}
     held, more = ", ".join(p.adjust_for[:6]), len(p.adjust_for) - 6
     held += f" and {more} more (named in the full plan)" if more > 0 else ""
     does = [("Question", p.question.text)]
@@ -308,7 +324,6 @@ def brief(
         does.append(("Looks at", str(d.outcome or p.data.outcome)))
     if d.sesoi is not None:
         source = "; ".join(x for x in (size_from, d.sesoi_source) if x)
-        asked = (p.question.hypothesis or {}).get("asked") or {}
         same = asked.get("sesoi") == d.sesoi and (
             same_unit(asked.get("sesoi_unit"), d.primary_metric) is not False
         )
@@ -355,8 +370,8 @@ def brief(
     lock = final_check(p) or (
         "Approving it runs the plan: the answer is read once, on all the rows."
         if p.level == "confirmation"
-        else "Approving it runs the plan. The answer is not checked on data it has not seen, so "
-        "it is a lead, not a proof."
+        else "Approving it runs the plan. It gives the best answer this file can give; that "
+        "answer is not checked on data it has not seen."
     )
     chosen, unsure = _chosen(p, alone, accepted, whys or {}), _unsure(p, alone)
     unasked = sum(row[2] == "no" for row in chosen)
@@ -372,6 +387,8 @@ def brief(
         _section("does", "What this plan does", _pairs(does)),
         _section("balance", "How unlike the two groups are",
                  *([{"type": "text", "text": p.balance.text}, *first] if first else [])),
+        _section("earlier", "What earlier studies found",
+                 {"type": "list", "items": asked.get("earlier_studies") or []}),
         _section("reads", "What would change the answer", {"type": "list", "items": reads}),
         _section("try", "Before you lock it",
                  *([] if locked else [{"type": "text", "text": PLAN.to_try("robustness")}])),

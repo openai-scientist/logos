@@ -175,7 +175,7 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                         ),
                         (
                             "Power at the smallest difference",
-                            f"{g.power_at_sesoi:.0%}" if g.power_at_sesoi is not None else _DASH,
+                            g.power_words or _DASH,
                         ),
                         ("Alpha per comparison", f"{g.alpha:g}"),
                         *_counts_of(g.inputs),
@@ -199,15 +199,33 @@ def _step_sections(p: Protocol) -> list[dict[str, Any]]:
                     )
                 )
         out.append(_section("diagnosis", "Design diagnosis", *blocks))
-    if p.forks or p.rivals:
+    secondary = [f for f in p.forks if f.source == "researcher" and f.kept]
+    if secondary:
+        out.append(
+            _section(
+                "secondary",
+                "Secondary analyses locked with the plan",
+                {
+                    "type": "text",
+                    "text": "Each is reported whatever it shows, and none decides the hypothesis.",
+                },
+                _grid(
+                    ["Analysis", "What it computes", "Why"],
+                    [[f.name, f.change, f.why] for f in secondary],
+                    "lLL",
+                ),
+            )
+        )
+    checks = [f for f in p.forks if f.source != "researcher"]
+    if checks or p.rivals:
         blocks = []
-        if p.forks:
+        if checks:
             blocks.append(
                 _grid(
                     ["Check", "What changes", "Kept"],
                     [
                         [f.name, f.change, "yes" if f.kept else f"no: {f.reason_off}"]
-                        for f in p.forks
+                        for f in checks
                     ],
                     "lLl",
                 )
@@ -425,7 +443,7 @@ def _reading_sections(p: Protocol) -> list[dict[str, Any]]:
                             "Set by",
                             "the researcher"
                             if fam.combine_set_by == "researcher"
-                            else "the standard",
+                            else "the platform's default",
                         ),
                         ("Reason", fam.reason or _DASH),
                         ("Level of this test", f"{fam.alpha:g}"),
@@ -448,6 +466,11 @@ _DASH = "–"
 
 def _plain(value: Any) -> str:
     return str(value).replace("_", " ") if value is not None else _DASH
+
+
+def _set_by(who: str) -> str:
+    """Who set a value: the platform's own defaults are no published standard."""
+    return "platform default" if who == "standard" else _plain(who)
 
 
 def _value(value: Any) -> str:
@@ -519,8 +542,8 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                     ),
                     ("Level", f"**{p.level.capitalize()}**: " + " ".join(p.ceiling.reasons)),
                     (
-                        "Standard",
-                        f"{p.standard} • deviations: "
+                        "Platform defaults",
+                        f"{p.standard} (ours, not a published standard) • changed: "
                         + (f"**{len(p.deviations)}**" if p.deviations else "**none**"),
                     ),
                     ("Revision history", history or _DASH),
@@ -549,7 +572,10 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
             f"{d.sesoi:g}" if d.sesoi is not None else "not known: intervals only",
         ),
         ("Rows without the outcome", "left out of the analysis"),
-        ("Highest claim of the question", _plain(p.question.max_claim or "not stated")),
+        (
+            "Kind of claim",
+            _plain((p.estimand and p.estimand.claim) or p.question.max_claim or "not stated"),
+        ),
     ]
     if d.groups is not None:
         estimand.insert(1, ("Compared", f"{d.groups.a_label} vs {d.groups.b_label}"))
@@ -575,7 +601,11 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
         )
     sections.append(_section("question", "Question and estimand", _pairs(estimand)))
 
-    rules = [f"{_plain(c.kind)}: {', '.join(c.columns)}" for c in p.data.constraints if c.columns]
+    rules = [
+        f"{_plain(c.kind)}, on the column{'s' if len(c.columns) > 1 else ''} {', '.join(c.columns)}"
+        for c in p.data.constraints
+        if c.columns
+    ]
     data_blocks: list[Block] = [
         {
             "type": "text",
@@ -649,7 +679,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                         if v.sealed
                         else ("blind analysis of all rows" if v.blind else "not used"),
                     ),
-                    ("Tuning", _plain(v.tuning)),
+                    ("Tuning", _tuning_said(p)),
                     (
                         "Learned inside the folds",
                         ", ".join(x.replace("_", " ") for x in v.learned_in_fold) or _DASH,
@@ -732,14 +762,14 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     choice_blocks: list[Block] = [
         _grid(
             ["Field", "Value", "Set by", "Why"],
-            [[_plain(c.field), _value(c.value), _plain(c.set_by), c.why] for c in p.choices],
+            [[_plain(c.field), _value(c.value), _set_by(c.set_by), c.why] for c in p.choices],
             ">{\\raggedright\\arraybackslash}p{3cm}>{\\raggedright\\arraybackslash}p{3.2cm}"
             ">{\\raggedright\\arraybackslash}p{1.9cm}L",
         )
     ]
     if p.deviations:
         choice_blocks += [
-            {"type": "subhead", "text": "Deviations from the standard"},
+            {"type": "subhead", "text": "Changes from the platform's defaults"},
             {
                 "type": "list",
                 "items": [
@@ -1041,3 +1071,30 @@ def _scorer_function(name: str) -> str:
         n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == name
     )
     return ast.get_source_segment(text, found) or ""
+
+
+def _tuning_said(p: Protocol) -> str:
+    """The tuning as the run's code will do it: the plan's word, then the budget of settings, the
+    inner folds and each tuned model's grid from the standard the run function is built from
+    (``runfn``). A plan that said "small random search" only left the critic of C01 unable to
+    reproduce the locked models, and its paper to call two tuned models "fixed"."""
+    s = standard_of(p)
+    grids = [
+        (c.model, s.search_space(c.model))
+        for c in p.matrix
+        if tuned(p, c) and s.search_space(c.model)
+    ]
+    if not grids:
+        return _plain(p.validation.tuning)
+    spaces = "; ".join(
+        f"{_plain(model)}: "
+        + ", ".join(
+            f"{k.replace('_', ' ')} in {{{', '.join(map(str, vs))}}}" for k, vs in g.items()
+        )
+        for model, g in dict(grids).items()
+    )
+    return (
+        f"{_plain(p.validation.tuning)}: at most {s.defaults['tuning_budget']} settings of each "
+        f"grid, each scored over {s.execution['inner_folds']} inner folds of the training rows "
+        f"({spaces})"
+    )

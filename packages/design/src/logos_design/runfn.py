@@ -30,8 +30,9 @@ INNER_SCORING = {
     "r2": "r2",
 }
 #: Models that read the past values of the outcome a forecast adds as features.
-#: The constant baseline (the share of positives, or the mean) reads no column either.
-NO_PREPROCESSING = ("naive_last_value", "constant")
+#: The constant baseline (the share of positives, or the mean) reads no column either;
+#: ``no_skill`` is ed-1.3's name for it, kept so the designs locked under ed-1.3 still run.
+NO_PREPROCESSING = ("naive_last_value", "constant", "no_skill")
 
 
 def tuned(protocol: Protocol, config: Config) -> bool:
@@ -205,10 +206,10 @@ def _model(name, k, seed, balanced):
         return GaussianMixture(n_components=k, random_state=seed)
     if name == "naive_last_value":
         return LastValue()
-    if name == "constant":
+    if name in ("constant", "no_skill"):
         from sklearn.dummy import DummyClassifier, DummyRegressor
 
-        return DummyClassifier(strategy="prior") if binary else DummyRegressor()
+        return DummyClassifier(strategy="prior", random_state=seed) if binary else DummyRegressor()
     raise KeyError(name)
 
 
@@ -245,7 +246,7 @@ def build(config_id, seed):
     steps = c["steps"]
     if c["model"] == "naive_last_value":
         return LastValue()
-    if c["model"] == "constant":
+    if c["model"] in ("constant", "no_skill"):
         return _model("constant", None, seed, balanced=False)
     model = _model(c["model"], c["k"], seed, balanced="class_weight" in steps)
     if "smote" in steps:
@@ -287,7 +288,9 @@ def source(protocol: Protocol, standard: Standard | None = None) -> str:
         scheme=protocol.validation.scheme,
         inner_folds=int(s.execution["inner_folds"]),
         tuning_budget=int(s.defaults["tuning_budget"]),
-        inner_scoring=INNER_SCORING.get(metric),
+        # a metric written for the study scores the outer rows; the search inside takes the usual
+        inner_scoring=INNER_SCORING.get(metric)
+        or {"binary": "average_precision", "continuous": "neg_mean_absolute_error"}.get(kind),
         smote_neighbours=int(s.execution["smote_neighbours"]),
         configs=pprint.pformat(built, sort_dicts=True, width=96),
     )

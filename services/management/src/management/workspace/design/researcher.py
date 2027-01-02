@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from inspect import cleandoc
 from typing import Annotated, Literal
 from uuid import UUID
@@ -10,9 +11,10 @@ from uuid import UUID
 from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import NO_REASON
+from logos_dataset.numbers import known
 from logos_design.brief import label as field_label
 from logos_design.critique import PROMISE, checklist, text_hash
-from logos_design.parts import received
+from logos_design.parts import IN_HUNDREDS, received
 from pydantic import Field
 from sqlalchemy import select
 
@@ -40,6 +42,19 @@ def size(amount, source: str) -> dict | None:
         "sesoi_source": str(source).strip(),
         "sesoi_unknown": False,
     }
+
+
+def gave(amount, why: str, told: list[str]) -> bool:
+    """Whether the researcher named ``amount`` themselves: the reason quotes a sentence of theirs
+    that holds it, a share also as so many in every hundred."""
+    quoted = [s for text in told for s in re.split(r"(?<=[.!?])\s+", text.strip())
+              if len(s.split()) > 1 and s in (why or "")]  # fmt: skip
+    if not isinstance(amount, (float, int)):
+        return False
+    shares = [s for s in quoted if amount < 1 and IN_HUNDREDS.search(s)]
+    return any(math.isclose(n, amount) for n in known(quoted)) or any(
+        math.isclose(n, amount * 100) for n in known(shares)
+    )
 
 
 async def accept_change(db, workspace, subject: str, user_id, answer: str, fields=()) -> bool:
@@ -282,14 +297,13 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         """Ask the pinned Question or Data Workspace for evidence the design needs. Ask what
         a column means, how or when it was measured, for a column or a correction, or what the
         question means. Neither builds a method. A missing one you write yourself
-        (design_own_method): an estimator for a comparison of groups or a description, a model or
-        step for a prediction or a comparison of models. For any other question it is a
-        limitation. It is sent at once and the researcher is told: a request changes
-        nothing they chose. The answer reaches you by itself, so go on meanwhile with what does not
-        depend on it; a question already sent needs no second request. What came back earlier is
-        under "Your requests" in your instructions: what it could not establish stays unknown. A
-        note, or what the researcher told you, belongs in the plan and its limitations, not in a
-        request.
+        (design_own_method): an estimator for a comparison of groups or a description, a model, a
+        step or a metric for a question that fits models. It is sent at once and the researcher is
+        told: a request changes nothing they chose. The answer reaches you by itself, so go on
+        meanwhile with what does not depend on it; a question already sent needs no second request.
+        What came back earlier is under "Your requests" in your instructions: what it could not
+        establish stays unknown. A note, or what the researcher told you, belongs in the plan and
+        its limitations, not in a request.
         One still open when the plan is locked goes with it as a limitation: it holds nothing
         back."""
         if to not in ("question", "data") or not what.strip():

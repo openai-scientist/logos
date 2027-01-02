@@ -111,9 +111,7 @@ def _summary(key: str, p: Protocol) -> str:
         if g.method == "pending":
             return "Waits for the dry run"
         if g.power_at_sesoi is not None:
-            low = g.power_at_sesoi_low
-            band = f"{low:.0%}–" if low is not None and low != g.power_at_sesoi else ""
-            return f"Power {band}{g.power_at_sesoi:.0%} at the margin"
+            return f"Power {g.power_words} at the margin"
         return f"Detects {exact(g.detectable)}" if g.detectable is not None else "–"
     if key == "robustness":
         kept = len([f for f in p.forks if f.kept])

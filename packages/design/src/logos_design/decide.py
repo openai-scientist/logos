@@ -108,7 +108,7 @@ def metric_problems(
                 message="No measure of this outcome is offered for this question yet.",
             )
         ]
-    offered, locked = offered_metrics(qtype, data, standard)
+    offered, locked = offered_metrics(qtype, data, standard, decisions)
     if metric in locked:
         return [Problem(code="CHOICE_NOT_ALLOWED", field="primary_metric", message=locked[metric])]
     if metric not in offered:
@@ -117,17 +117,20 @@ def metric_problems(
                 code="CHOICE_NOT_ALLOWED",
                 field="primary_metric",
                 message=f"{metric} is not offered for this question; choose one of "
-                f"{', '.join(offered)}.",
+                f"{', '.join(offered)}"
+                + (", or write your own (design_own_method)." if qtype in own.SCORED else "."),
             )
         ]
     return []
 
 
 def offered_metrics(
-    qtype: str, data: DataFacts, standard: Standard
+    qtype: str, data: DataFacts, standard: Standard, decisions: Decisions | None = None
 ) -> tuple[list[str], dict[str, str]]:
-    """The primary metrics offered for this question and data, and those locked with why."""
+    """The primary metrics offered for this question and data, with those written for the study
+    first, and those locked with why."""
     kind = data.outcome_kind
+    mine = list(own.metrics(decisions)) if decisions and qtype in own.SCORED else []
     if qtype == "compare_groups":
         table = standard.metrics("compare_groups")
         return list(table.get(kind, [])), dict(table.get("locked", {}))
@@ -136,10 +139,10 @@ def offered_metrics(
     if qtype == "cluster":
         return list(standard.metrics("cluster")["offered"]), {}
     if qtype == "forecast":
-        return list(standard.metrics("forecast")["offered"]), {}
+        return [*mine, *standard.metrics("forecast")["offered"]], {}
     if qtype in ("predict", "compare_methods", "ablation") and kind in ("binary", "continuous"):
         table = standard.metrics(kind)
-        return list(table["offered"]), dict(table.get("locked", {}))
+        return [*mine, *table["offered"]], dict(table.get("locked", {}))
     return [], {}
 
 
@@ -326,10 +329,20 @@ def _feature_set_problems(data: DataFacts, decisions: Decisions, qtype: str) -> 
     return found
 
 
+def removable(decisions: Decisions, standard: Standard) -> dict[str, dict]:
+    """The parts of the pipeline an ablation can take out: the standard's, and each step written
+    for the study."""
+    return standard.ablation_components | {
+        own.PREFIX + m.id: {"step": own.PREFIX + m.id, "label": m.label}
+        for m in decisions.own_methods
+        if m.kind == "step"
+    }
+
+
 def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
     """An ablation removes each named component of the full pipeline in turn."""
-    components = standard.ablation_components
-    names = [a.split(":", 1)[1] if a.startswith("ablation:") else a for a in decisions.arms]
+    components = removable(decisions, standard)
+    names = [a.removeprefix("ablation:") for a in decisions.arms]
     unknown = [n for n in names if n not in components]
     if unknown:
         return [
@@ -369,8 +382,9 @@ def _arm_problems(
 ) -> list[Problem]:
     arms = [own.arm(decisions, standard, a) for a in decisions.arms]
     unknown = [a for a, found in zip(decisions.arms, arms, strict=True) if found is None]
-    offered = "Arms of the standard: constant (the share of positives or the mean), " + ", ".join(
-        a.id for a in standard.arms()
+    offered = (
+        "Arms the platform offers: constant (the share of positives or the mean), "
+        + ", ".join(a.id for a in standard.arms())
     )
     if unknown:
         return [

@@ -20,6 +20,7 @@ from logos_data.review import Point
 from logos_design.model import Critique, CritiqueItem, Protocol
 from logos_design.parts import PREDICTIVE, SENSITIVITY, received
 from logos_design.problems import Problem
+from logos_design.standard import CONSTANT
 
 #: the same whether no reviewer was set or the review failed: the record of the review says which
 NOT_INDEPENDENT = "Not reviewed independently"
@@ -249,6 +250,39 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
         )
     else:
         items.append(_item("rule", "SAP 12, 27e", p.analysis.rule.said(), "pass"))
+        if p.analysis.rule.template == "comparison_min_effect_equivalence":
+            # The rule reads the interval on both sides; a hypothesis may claim one side only
+            # ("adds at most", "at least"): which of the rule's conclusions answers it is fixed
+            # now (C01's H2 claimed "at most 0.01" and was answered "equivalent", a reading the
+            # critic and the reviewer of its results both questioned).
+            items.append(
+                _item(
+                    "rule-side",
+                    "SAP 12; Lakens 2018",
+                    "The rule reads the interval on both sides (better by a meaningful amount, "
+                    "equivalent, unclear, worse). If the hypothesis claims one side only (at "
+                    "least, at most, no worse than), name now which conclusion answers it, so the "
+                    "result is not read both ways after the run.",
+                    "limit",
+                )
+            )
+    floor = [c for c in p.matrix if c.model in CONSTANT]
+    if floor and len([c for c in p.matrix if c.model not in CONSTANT]) == 1:
+        # A constant prediction scores the chance value of a ranking metric by construction (the
+        # standard's own definition of ``no_skill``): beating it shows only that the model
+        # predicts at all (C01's H1, LR over it at ROC AUC 0.997, was called trivial by an
+        # outside reviewer).
+        items.append(
+            _item(
+                "floor",
+                "REFORMS 5b; TRIPOD+AI 12",
+                "The only comparison is with a constant prediction, which a ranking metric scores "
+                "at chance by construction: beating it shows that the model predicts at all, not "
+                "that it is useful. Add a stronger comparator (a model on one variable, a "
+                "published model) for a claim of value, or read this comparison as a floor check.",
+                "limit",
+            )
+        )
     precision = p.precision
     if precision is not None and qtype in ("compare_groups", "describe"):
         said = precision.note + (f" {SEALED_ONCE}" if p.level == "confirmation" else "")
@@ -307,7 +341,8 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
                 f"deviation:{deviation.field}",
                 "Deviation",
                 f"{deviation.field.split('.')[-1].replace('_', ' ').capitalize()} changed from "
-                f"the standard's {_plain(deviation.standard_value)} to {_plain(deviation.value)}.",
+                f"the platform's default of {_plain(deviation.standard_value)} to "
+                f"{_plain(deviation.value)}.",
                 "limit",
                 auto=deviation.reason,
             )

@@ -36,7 +36,10 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         protocol = N(
             strategy=None,
             validation=N(group_by=["ward"], group_together=False),
-            decisions=N(outcome="died", groups=None, exposure=None, exposed=[], rival_checks=[]),
+            decisions=N(
+                outcome="died", groups=None, exposure=None, exposed=[], subgroups=[],
+                rival_checks=[],
+            ),  # fmt: skip
             question=N(hypothesis=None),
             data=N(outcome="died", outcome_kind="binary", positive_class="1"),
             question_type="estimate",
@@ -67,7 +70,7 @@ def test_the_rows_a_check_leaves_out_are_counted_among_those_the_main_number_rea
         adjust_for=[],
         question=N(hypothesis={"rivals": asked}), only_beside=[],
         decisions=N(outcome="price", groups=N(a=side("a"), b=side("b")), exposure=None,
-                    exposed=["kind"], variables=[], rival_checks=[]),
+                    exposed=["kind"], variables=[], subgroups=[], rival_checks=[]),
     )  # fmt: skip
     found = aggregates._compute(table, table, protocol)
     assert list(found["left_out"].values()) == [[0, 4], [1, 4], [0, 4]]
@@ -124,7 +127,7 @@ def test_the_reviewer_reads_the_spread_of_the_outcome_and_no_number_of_a_group()
     protocol = N(
         strategy=N(part="sealed_part"), validation=N(group_by=[]),
         decisions=N(outcome="days", groups=groups, exposure=None, exposed=["arm"],
-                    variables=[], rival_checks=[]),
+                    variables=[], subgroups=[], rival_checks=[]),
         data=N(outcome="days", outcome_kind="continuous", positive_class=None, columns=[],
                limitations=[]),
         question_type="compare_groups", features=["arm", "age"], adjust_for=["age"], only_beside=[],
@@ -155,7 +158,7 @@ def test_missing_values_of_a_prediction_are_counted_on_every_row():
 
     whole = pd.DataFrame({"hours": [None, None, 3.0, 4.0], "score": [1.0, 2.0, 3.0, 4.0]})
     protocol = N(
-        decisions=N(groups=None, declared_subgroups=[], exposed=[], rival_checks=[]),
+        decisions=N(groups=None, exposed=[], subgroups=[], rival_checks=[]),
         question_type="predict",
         features=["hours"],
         adjust_for=[],
@@ -170,5 +173,8 @@ def test_missing_values_of_a_prediction_are_counted_on_every_row():
         return facts["missing"]["hours"]
 
     assert share() == 0.5
+    protocol.decisions.subgroups = [N(column="hours")]  # how many values, on the rows answered on
+    facts = aggregates._plan_facts(protocol, whole, answered, explore, "score", "sealed_part")
+    assert facts["subgroup_levels"] == {"hours": 2}
     protocol.question_type = "estimate"
     assert share() == 0.0

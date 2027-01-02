@@ -41,7 +41,7 @@ from logos_design.model import (
 )
 from logos_design.parts import PREDICTIVE
 from logos_design.problems import Problem
-from logos_design.standard import Standard, load
+from logos_design.standard import CONSTANT, Standard, load
 
 #: Fields a deviation may change (level 2), and how to read the standard's value of each.
 DEVIABLE = (
@@ -79,6 +79,12 @@ DEFAULT_LEVEL = {
 }
 LAKENS_RESOURCES = "Resource constraints (the data are fixed), with a check of accuracy"
 LAKENS_ACCURACY = "Accuracy (planning for precision)"
+#: What the steps this module puts in ``validation.learned_in_fold`` do, as a paper names them.
+LEARNED_STEPS = {
+    "impute_missing": "imputation of missing values",
+    "encode_categories": "encoding of categories",
+    "scale_numeric": "scaling of numeric columns",
+}
 
 
 @dataclass(frozen=True)
@@ -104,6 +110,8 @@ class Aggregates:
     balance: dict[str, dict[str, Any]] | None = None
     #: The levels of each categorical column a model reads (its parameters).
     levels: dict[str, int] | None = None
+    #: The values of each declared subgroup on the rows answered on.
+    subgroup_levels: dict[str, int] | None = None
     #: The rows the share of a binary outcome, or the shape of a continuous one, was counted on
     #: (older records: not kept).
     share_rows: int | None = None
@@ -194,8 +202,22 @@ def _used_columns(question: QuestionFacts, data: DataFacts, d: Decisions) -> lis
     return list(dict.fromkeys(c for c in columns if c))
 
 
-def _steps(model: str, arm_step: str | None = None) -> list[str]:
-    steps = ["impute_missing", "encode_categories"]
+def _categorical(question: QuestionFacts, data: DataFacts, d: Decisions) -> bool:
+    """Whether a column the models read may hold categories: one the data stage calls
+    categorical, or one whose kind it did not record. Only then is there anything to encode."""
+    outcome = d.outcome or data.outcome
+    kinds = [
+        (data.column(c).kind if data.column(c) else None)
+        for c in _used_columns(question, data, d)
+        if c != outcome
+    ]
+    return not kinds or any(k != "continuous" for k in kinds)
+
+
+def _steps(model: str, arm_step: str | None = None, *, categories: bool = True) -> list[str]:
+    if model in CONSTANT:
+        return []
+    steps = ["impute_missing"] + (["encode_categories"] if categories else [])
     if model in SCALED_MODELS:
         steps.append("scale_numeric")
     if arm_step:
@@ -209,8 +231,15 @@ def _baseline_model(data: DataFacts, s: Standard) -> str:
 
 
 def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard) -> list[Config]:
+    cats = _categorical(question, data, d)
+
+    def steps(model: str, arm_step: str | None = None) -> list[str]:
+        return _steps(model, arm_step, categories=cats)
+
     qtype = question.question_type
     metric = d.primary_metric or ""
+    own_models = [own.PREFIX + m.id for m in d.own_methods if m.kind == "model"]
+    own_steps = [own.PREFIX + m.id for m in d.own_methods if m.kind == "step"]
     if qtype == "describe":
         weighted = bool(data.constrained("weights")) and survey.followed(qtype, d)
         return [
@@ -230,67 +259,78 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
                     Config(
                         id=f"K{len(configs) + 1}",
                         model=f"{algorithm}:k={k}",
-                        steps=_steps(algorithm),
+                        steps=steps(algorithm),
                         role="compared",
                     )
                 )
-        return configs
+        return configs + [
+            Config(id=f"K{i}", model=m, steps=[*steps(m), *own_steps], role="compared")
+            for i, m in enumerate(own_models, len(configs) + 1)
+        ]
     if qtype == "explore":
         return [Config(id="S1", model="screen", role="estimate")]
     if qtype == "forecast":
         configs = [Config(id="C1", model=s.models["forecast_baseline"], role="baseline")]
-        for model in s.models["forecast_menu"]:
+        for model in [*s.models["forecast_menu"], *own_models]:
             configs.append(
-                Config(id=f"C{len(configs) + 1}", model=model, steps=_steps(model), role="compared")
+                Config(
+                    id=f"C{len(configs) + 1}",
+                    model=model,
+                    steps=[*steps(model), *own_steps],
+                    role="compared",
+                )
             )
         return configs
     baseline = _baseline_model(data, s)
     if qtype == "ablation":
-        return _ablation_matrix(d, s)
+        return _ablation_matrix(d, s, categories=cats)
     if d.feature_sets and qtype in FEATURE_SET_TYPES:
-        return _feature_set_matrix(d, baseline)
+        return _feature_set_matrix(d, baseline, categories=cats)
     if qtype == "predict" and d.arms:
         if len(d.arms) == 1:  # one model is read against the baseline, which itself is read
             # against the constant
             only = own.arm(d, s, d.arms[0])
             against = "constant" if only and only.id == f"model:{baseline}" else baseline
             d = d.model_copy(update={"arms": [f"model:{against}", *d.arms]})
-        return _model_arms(d, s, baseline)
+        return _model_arms(d, s, baseline, categories=cats)
     if qtype == "predict":
-        configs = [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
-        for model in [
-            *s.models["menu"],
-            *(f"own:{m.id}" for m in d.own_methods if m.kind == "model"),
-        ]:
+        configs = [Config(id="C1", model=baseline, steps=steps(baseline), role="baseline")]
+        for model in [*s.models["menu"], *own_models]:
             configs.append(
                 Config(
                     id=f"C{len(configs) + 1}",
                     model=model,
                     role="compared",
-                    steps=[
-                        *_steps(model),
-                        *(f"own:{m.id}" for m in d.own_methods if m.kind == "step"),
-                    ],
+                    steps=[*steps(model), *own_steps],
                 )
             )
         return configs
     # compare_methods: the arms are levels of one factor
     arms = [a for a in (own.arm(d, s, x) for x in d.arms) if a is not None]
     if not arms:
-        return [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
+        return [Config(id="C1", model=baseline, steps=steps(baseline), role="baseline")]
     factor = arms[0].factor
     if factor == "model":
         configs = []
         models = [a.id.removeprefix("model:") for a in arms]
+        # the constant baseline, when it is an arm, is what the others are read against
+        baseline = next((m for m in models if m in CONSTANT), baseline)
         if baseline not in models:
-            configs.append(Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline"))
+            configs.append(
+                Config(
+                    id="C1",
+                    model=baseline,
+                    steps=steps(baseline),
+                    role="baseline",
+                )
+            )
         for arm in arms:
             model = arm.id.removeprefix("model:")
             configs.append(
                 Config(
                     id=f"C{len(configs) + 1}",
                     model=model,
-                    steps=_steps(model),
+                    steps=steps(model),
                     arm=arm.id,
                     role="baseline" if model == baseline else "compared",
                 )
@@ -319,7 +359,7 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
                 Config(
                     id=f"C{len(configs) + 1}",
                     model=model,
-                    steps=_steps(model, arm_step),
+                    steps=steps(model, arm_step),
                     arm=level,
                     role=default_role if level == default else "compared",
                 )
@@ -327,18 +367,21 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
     return configs
 
 
-def _model_arms(d: Decisions, s: Standard, baseline: str) -> list[Config]:
+def _model_arms(
+    d: Decisions, s: Standard, baseline: str, *, categories: bool = True
+) -> list[Config]:
     """A prediction that names the models it compares runs those models only: the constant
     first when named (each model is read against it), else the first one named."""
     arms = [a for a in (own.arm(d, s, x) for x in d.arms) if a is not None and a.factor == "model"]
     models = list(dict.fromkeys(a.id.removeprefix("model:") for a in arms)) or [baseline]
-    if "constant" in models:
-        models = ["constant", *(m for m in models if m != "constant")]
+    first = next((m for m in models if m in CONSTANT), None)
+    if first:
+        models = [first, *(m for m in models if m != first)]
     return [
         Config(
             id=f"C{i}",
             model=m,
-            steps=[] if m == "constant" else _steps(m),
+            steps=_steps(m, categories=categories),
             arm=f"model:{m}",
             role="baseline" if i == 1 else "compared",
         )
@@ -350,7 +393,7 @@ def _model_arms(d: Decisions, s: Standard, baseline: str) -> list[Config]:
 FEATURE_SET_TYPES = ("predict", "compare_methods")
 
 
-def _feature_set_matrix(d: Decisions, model: str) -> list[Config]:
+def _feature_set_matrix(d: Decisions, model: str, *, categories: bool = True) -> list[Config]:
     """The constant baseline, then one model of the standard's baseline reading each set of
     columns, smallest first: each set is compared with the one before it, the smallest with the
     constant baseline."""
@@ -362,7 +405,7 @@ def _feature_set_matrix(d: Decisions, model: str) -> list[Config]:
             Config(
                 id=f"C{len(configs) + 1}",
                 model=model,
-                steps=[*_steps(model), *common],
+                steps=[*_steps(model, categories=categories), *common],
                 arm=f"features:{f.id}",
                 columns=list(f.columns),
                 role="compared",
@@ -371,13 +414,14 @@ def _feature_set_matrix(d: Decisions, model: str) -> list[Config]:
     return configs
 
 
-def _ablation_matrix(d: Decisions, s: Standard) -> list[Config]:
+def _ablation_matrix(d: Decisions, s: Standard, *, categories: bool = True) -> list[Config]:
     """The full pipeline (the point of reference) and, for each component named, the pipeline
     without it; every other step stays."""
-    model = s.models["reference"]
-    components = s.ablation_components
-    names = [a.split(":", 1)[-1] for a in d.arms if a.split(":", 1)[-1] in components]
-    full = _steps(model) + [components[n]["step"] for n in names]
+    mine = (own.PREFIX + m.id for m in d.own_methods if m.kind == "model")
+    model = next(mine, s.models["reference"])
+    components = decide.removable(d, s)
+    names = [n for a in d.arms if (n := a.removeprefix("ablation:")) in components]
+    full = _steps(model, categories=categories) + [components[n]["step"] for n in names]
     if "scaling" in names and "scale_numeric" in full:
         full.remove("scale_numeric")
     configs = [Config(id="C1", model=model, steps=full, role="baseline")]
@@ -439,7 +483,9 @@ def _validation(
     sealed = level == "confirmation" and ceil.basis == "sealed_part"
     blind = level == "confirmation" and ceil.basis == "blind_all_rows"
     locked: list[Alternative] = []
-    learned = ["impute_missing", "encode_categories", "scale_numeric"]
+    learned = ["impute_missing", "scale_numeric"]
+    if _categorical(question, data, d):
+        learned.insert(1, "encode_categories")
     learned += [f"learn_in_fold:{c}" for r in data.constrained("learn_in_fold") for c in r.columns]
     for arm_id in d.arms:
         arm = own.arm(d, s, arm_id)
@@ -450,7 +496,7 @@ def _validation(
         tuning = "per_arm"
     if qtype == "ablation":
         tuning = "per_arm"  # tuning is a component like the others: on where the plan says
-        for name in (a.split(":", 1)[-1] for a in d.arms):
+        for name in (a.removeprefix("ablation:") for a in d.arms):
             component = s.ablation_components.get(name)
             if component is not None and component.get("learns"):
                 learned.append(f"ablation:{name}")
@@ -533,7 +579,10 @@ def _validation(
 
 def _rule(question: QuestionFacts, d: Decisions, s: Standard) -> Rule:
     qtype = question.question_type
-    higher = s.higher_is_better(d.primary_metric or "")
+    mine = own.metrics(d).get(d.primary_metric or "")
+    higher = s.higher_is_better(d.primary_metric or "") if mine is None else (
+        not mine.lower_is_better
+    )  # fmt: skip
     if qtype in ("describe", "cluster"):
         if d.target is None:  # nothing is compared: no side is "better"
             return rules.estimate_rule(s.interval)
@@ -713,7 +762,7 @@ def _metric(
     changes it, and nothing waits for it."""
     metric, by, why = decisions.primary_metric, "researcher", ""
     if metric is None:
-        offered, _ = decide.offered_metrics(question.question_type, data, s)
+        offered, _ = decide.offered_metrics(question.question_type, data, s, decisions)
         if offered:
             metric, by = offered[0], "platform"
             decisions = decisions.model_copy(update={"primary_metric": metric})
@@ -722,7 +771,8 @@ def _metric(
                 f" Taken as the usual first choice; these fit too: {others}." if others
                 else " The only measure that fits this question and outcome."
             )  # fmt: skip
-    said = s.metric_why(metric or "")
+    mine = own.metrics(decisions).get(metric or "")
+    said = f"{mine.label}: {mine.why}" if mine else s.metric_why(metric or "")
     if decisions.exposure is not None and decisions.groups is None:
         said = said.replace("between the two groups", "with each step more of the amount")
     why = f"{said}{why}".strip()
@@ -926,6 +976,10 @@ def fill(
         validation = Validation.model_validate(raw["validation"])
         analysis = Analysis.model_validate(raw["analysis"])
         choices += deviation_choices
+    if validation.tuning == "none" and "no_tuning" in analysis.sensitivity:
+        # the main analysis already tunes nothing: the check beside it would be the same analysis
+        kept_checks = [x for x in analysis.sensitivity if x != "no_tuning"]
+        analysis = analysis.model_copy(update={"sensitivity": kept_checks})
 
     found = _precision(question, data, decisions, aggregates, s)
 
@@ -1069,6 +1123,7 @@ def fill(
             reads=reads,
         )
         + rival_forks
+        + parts.planned(decisions)
     )  # fmt: skip
     beside = list(effect.only_beside)
     if qtype == "compare_groups" and parts.claim_of(question, decisions) != "causal":
@@ -1076,7 +1131,7 @@ def fill(
     compared, reference = sides(question, decisions, s)
     sci, found_problems = _science(
         question, data, decisions, features, adjust_for, analysis, counted,
-        aggregates, s, beside,
+        aggregates, s, beside, validation.sealed,
     )  # fmt: skip
     problems += found_problems
     sci["tables"] = science.tables(
@@ -1341,6 +1396,7 @@ def _science(
     agg: Aggregates | None,
     s: Standard,
     beside: list[str],
+    sealed: bool,
 ) -> tuple[dict[str, Any], list[Problem]]:
     """The parts of a statistical analysis plan beyond the core (``science``), and what they
     stop."""
@@ -1356,7 +1412,7 @@ def _science(
         uses.setdefault(c, "feature")
     problems: list[Problem] = []
     missing = science.missing_plan(
-        question, d, uses, agg.missing if agg else None, s, agg.complete if agg else None
+        question, d, uses, agg.missing if agg else None, s, agg.complete if agg else None, sealed
     )
     drawn = parts.claim_of(question, d) == "causal"
     found_balance, two = None, question.question_type == "compare_groups" and d.groups is not None
@@ -1399,7 +1455,20 @@ def _science(
                     "zero.",
                 )
             )
-    subgroups = science.subgroup_plan(question, d, s)
+    counted = (agg.subgroup_levels if agg else None) or {}
+    for column, n in counted.items():
+        if n > science.LEVELS:
+            problems.append(
+                Problem(
+                    code="SUBGROUP_INVALID",
+                    field="subgroups",
+                    message=f"The subgroup {column} takes {n} values and is read in "
+                    f"{science.LEVELS} at most, so it will give no number: name a column that "
+                    "puts them in a few groups, or leave it out.",
+                    blocking=False,
+                )
+            )
+    subgroups = science.subgroup_plan(question, d, s, sealed, counted)
     found = {
         "missing": missing,
         "balance": found_balance,

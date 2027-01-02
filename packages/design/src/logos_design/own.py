@@ -1,11 +1,12 @@
 """Resolve and validate methods declared outside the standard's menu."""
 
 import ast
+import sys
 from statistics import fmean
 
 from logos_design.model import Config, Decisions, OwnMethod, Protocol
 from logos_design.problems import Problem
-from logos_design.standard import Arm, Standard
+from logos_design.standard import Arm, Standard, load
 
 PREFIX = "own:"
 #: how the warning on the shuffled outcomes starts: the report puts it before the number
@@ -44,8 +45,23 @@ def names(protocol: Protocol) -> set[str]:
 
 #: names that reach a file, another module or the caller's own names
 OUTSIDE = ("open", "eval", "exec", "compile", "__import__", "globals", "locals", "input")
+#: what a method written here has no use for: the modules of Python that reach a file, a program
+#: or the network, and the platform's own files beside it. Every other library may be used.
+PLAIN = {"math", "cmath", "collections", "random", "statistics", "functools", "dataclasses",
+         "itertools", "operator", "typing", "abc", "warnings", "copy", "re", "datetime", "enum",
+         "numbers", "decimal", "fractions", "heapq", "bisect", "string", "contextlib", "time",
+         "calendar", "types", "__future__"}  # fmt: skip
+BARRED = (set(sys.stdlib_module_names) - PLAIN) | {"harness", "score", "runfn"}
 #: the question types whose number an ``estimator`` can give
 ESTIMATED = ("compare_groups", "describe")
+#: the question types that fit models, and those of them scored on the outcome's true values
+FITTED = ("predict", "compare_methods", "ablation", "forecast", "cluster")
+SCORED = FITTED[:-1]
+#: what the code of each kind defines, and what it gives back
+WRITTEN = {
+    "estimator": ("estimate", "estimate(rows, y, group, adjust_for)", "(estimate, se, df)"),
+    "metric": ("score", "score(y, prediction)", "one number"),
+}
 
 
 def estimator(decisions: Decisions) -> OwnMethod | None:
@@ -56,6 +72,11 @@ def estimator(decisions: Decisions) -> OwnMethod | None:
 
 def estimators(decisions: Decisions) -> list[OwnMethod]:
     return [m for m in decisions.own_methods if m.kind == "estimator"]
+
+
+def metrics(decisions: Decisions) -> dict[str, OwnMethod]:
+    """The metrics written for this study, by the name the plan calls them."""
+    return {m.id: m for m in decisions.own_methods if m.kind == "metric"}
 
 
 def beside(decisions: Decisions) -> list[OwnMethod]:
@@ -81,35 +102,45 @@ def plan_problems(decisions: Decisions, qtype: str) -> list[Problem]:
     if not decisions.own_methods:
         return []
     written = estimators(decisions)
-    if written and qtype not in ESTIMATED:
+    scores = list(metrics(decisions).values())
+    fitted = [m for m in decisions.own_methods if m.kind in ("model", "step")]
+    known = load().data["metrics"]["higher_is_better"]
+    if scores and qtype not in SCORED:
+        message = "A metric scores the predictions of models: this question makes none."
+    elif taken := next((m.id for m in scores if m.id in known), None):
+        message = f"{taken} is a metric the platform has: choose it, or name yours differently."
+    elif found := [x for m in scores for x in code_problems(m)]:
+        return found
+    elif written and qtype not in ESTIMATED:
         message = "An estimator serves a comparison of groups or a description: declare a model."
     elif sum(not m.beside for m in written) > 1:
         message = "One estimator gives the main number: mark the others ``beside``."
-    elif found := [x for m in written for x in estimator_problems(m.code or "")]:
+    elif found := [x for m in written for x in code_problems(m)]:
         return found
-    elif len(written) == len(decisions.own_methods):
+    elif not fitted:
         return []
-    elif qtype not in ("predict", "compare_methods"):
+    elif qtype not in FITTED:
         message = (
             "A comparison of groups fits no declared model or step: declare an estimator, whose "
             "code gives the difference and its standard error."
         )
-    elif decisions.feature_sets and sum(m.kind == "model" for m in decisions.own_methods) > 1:
+    elif decisions.feature_sets and sum(m.kind == "model" for m in fitted) > 1:
         message = "A comparison of feature sets must use the same single model on every set."
     else:
         return []
     return [Problem(code="OWN_METHOD_INVALID", field="own_methods", message=message)]
 
 
-def estimator_problems(code: str) -> list[Problem]:
-    """Reject an estimator that is not one function ``estimate`` or reaches outside its rows."""
+def code_problems(method: OwnMethod) -> list[Problem]:
+    """Reject an estimator or a metric that is not its one function or reaches outside its rows."""
+    name, call, gives = WRITTEN[method.kind]
     try:
-        tree = ast.parse(code)
+        tree = ast.parse(method.code or "")
     except SyntaxError as error:
-        message = f"The estimator is not valid Python (line {error.lineno}: {error.msg})."
+        message = f"The {method.kind} is not valid Python (line {error.lineno}: {error.msg})."
         return [Problem(code="OWN_METHOD_INVALID", field="own_methods", message=message)]
-    if not any(isinstance(n, ast.FunctionDef) and n.name == "estimate" for n in tree.body):
-        message = "Define estimate(rows, y, group, adjust_for) and return (estimate, se, df)."
+    if not any(isinstance(n, ast.FunctionDef) and n.name == name for n in tree.body):
+        message = f"Define {call} and return {gives}."
         return [Problem(code="OWN_METHOD_INVALID", field="own_methods", message=message)]
     return source_problems(tree, folds=False)
 
@@ -171,25 +202,8 @@ def source_problems(tree: ast.Module, *, folds: bool = True) -> list[Problem]:
                     reject(node, "the run function cannot import external data readers")
 
         def module(self, node, name):
-            scientific = {
-                "numpy",
-                "pandas",
-                "scipy",
-                "sklearn",
-                "statsmodels",
-                "math",
-                "collections",
-                "random",
-                "statistics",
-                "functools",
-                "dataclasses",
-                "itertools",
-                "operator",
-                "typing",
-                "abc",
-            }
-            if name.split(".")[0] not in scientific:
-                reject(node, "import only scientific libraries used to build estimators")
+            if name.split(".")[0] in BARRED:
+                reject(node, f"{name} reaches files or programs: a method reads only its rows")
 
         def visit_Global(self, node):
             reject(node, "a method cannot carry global fitted state between folds")
@@ -207,7 +221,9 @@ def runtime_problems(protocol: Protocol, config: Config, record: dict) -> list[s
         return []
     declared = {m.id: m for m in protocol.decisions.own_methods}
     problems = []
-    if not set(record.get("columns", ())) <= set(protocol.features):
+    lags = {c for c in record.get("columns", ()) if c.startswith("lag_")}
+    given = {*protocol.features, *(lags if protocol.question_type == "forecast" else ())}
+    if not set(record.get("columns", ())) <= given:
         problems.append("a declared method reads a column outside Protocol.features")
     if record.get("unfitted") is not True:
         problems.append("a declared method was already fitted or could not be checked")

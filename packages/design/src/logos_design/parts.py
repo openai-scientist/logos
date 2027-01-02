@@ -539,6 +539,8 @@ def if_then(
 
 #: the comparison with nothing held equal, shown beside an adjusted one
 UNADJUSTED = "unadjusted"
+#: the adjusted comparison with each number the groups follow finely held equal in narrow steps
+IN_STEPS = "in_steps"
 #: whether a relation with an amount is one straight line, read from the main run
 STRAIGHT = "straight_line"
 #: the models with the columns left out only because their timing is open; the main analysis
@@ -566,6 +568,15 @@ SENSITIVITY = {
     "other_origins": "Another number of starting dates",
     "other_window": "Another length of history to learn from",
 }
+
+
+def planned(d: Decisions) -> list[Fork]:
+    """The secondary analyses the researcher locks with the plan, each carried out by the
+    assistant as written (``PlannedAnalysis``)."""
+    return [
+        Fork(id=f"planned:{a.id}", name=a.name, change=a.what, why=a.why, source="researcher")
+        for a in d.planned_analyses
+    ]
 
 
 def forks(
@@ -621,6 +632,18 @@ def forks(
                 source="standard",
             )
         )
+        if d.exposure is None:
+            found.append(
+                Fork(
+                    id=IN_STEPS,
+                    name="Compared in narrow steps",
+                    change="The same comparison among rows in the same narrow step of each number "
+                    "held equal that the groups follow more finely than a curve can.",
+                    why="A curve bends three times at most: where the groups go up and down with a "
+                    "column more often, what that column does could be left in the difference.",
+                    source="standard",
+                )
+            )
     for m in beside:
         found.append(
             Fork(
@@ -638,7 +661,7 @@ def forks(
                 id=key,
                 name=SENSITIVITY.get(key, key.replace("_", " ")),
                 change=s.sensitivity_why(key),
-                why="A reasonable alternative the standard runs beside the main analysis.",
+                why="A reasonable alternative the platform runs beside the main one by default.",
                 source="standard",
             )
         )
@@ -1018,6 +1041,20 @@ def _comparison(h: dict[str, Any], d: Decisions) -> tuple[str, str, str | None]:
     return "kept" if sides is not None or (named and planned) else "stated", words, text
 
 
+#: a share written as so many in every hundred
+IN_HUNDREDS = re.compile(
+    r"%|per ?cent|percentage|\b(?:per|in|of) (?:every )?(?:100|hundred)\b", re.I
+)
+
+
+def in_hundreds(size: float, unit: str | None, planned: float | None, metric: str | None) -> bool:
+    """Whether the plan holds the size as a share of what the question says in every hundred: 3
+    points of attendance and 0.03 of it are one size, and nobody is asked to approve that."""
+    if metric != "risk_difference" or planned is None or not IN_HUNDREDS.search(unit or ""):
+        return False
+    return math.isclose(planned * 100, size)
+
+
 def same_unit(unit: str | None, metric: str | None, outcome_unit: str | None = None) -> bool | None:
     """Whether a size in ``unit`` is in what the plan measures: its metric, or for a difference of
     averages the outcome's own unit, as written. False in another metric of the standard; None
@@ -1155,12 +1192,14 @@ def received(
     if size is None:
         size = (h.get("sesoi_suggestion") or {}).get("value")
     if size is not None:
-        unit = asked.get("sesoi_unit") if asked.get("sesoi") else None
+        named, unit = size, asked.get("sesoi_unit") if asked.get("sesoi") else None
         of = h.get("outcome") or {}
         theirs = d.outcome in (None, of.get("column"))  # of another outcome it says nothing
         outcome_unit = of.get("unit") if theirs else None
         own_unit = unit if theirs and asked.get("sesoi_as_recorded") else outcome_unit
         same = same_unit(unit, d.primary_metric, own_unit)
+        if same is None and in_hundreds(size, unit, d.sesoi, d.primary_metric):
+            size, same = d.sesoi, True
         state, plan = "undecided", None
         if d.sesoi is not None:
             state = "changed" if d.sesoi != size or same is False else "kept" if same else "stated"
@@ -1169,7 +1208,7 @@ def received(
                 f" {read or d.primary_metric or ''}".rstrip()
                 if same is not True and (unit or state == "stated") else ""
             )
-        say("size", f"{size:g} {unit or ''}".rstrip(), state, plan)
+        say("size", f"{named:g} {unit or ''}".rstrip(), state, plan)
     for r in found if h else []:
         say("rival", r.statement, "kept" if r.testable else "limit", r.why_not or r.how)
     # a rival handed on that the plan no longer names is told, never lost in silence

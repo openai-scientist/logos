@@ -30,7 +30,7 @@ def main_part(p: Protocol) -> dict[str, Any]:
     used = {v.column: v for v in p.variables if v.use not in NOT_READ}
     used_names = {*used, *p.features, *p.adjust_for}
     written = own.estimator(p.decisions)
-    in_matrix = {name.removeprefix("own:") for name in own.names(p)}
+    in_matrix = {*own.names(p), p.analysis.primary_metric}  # names of the methods, unprefixed
     analysis = {k: v for k, v in body["analysis"].items() if k not in ("sensitivity", "rule")}
     return {
         "question": {k: body["question"][k] for k in ("object_id", "version", "text")},

@@ -284,6 +284,8 @@ class QuestionAsked(_Doc):
     #: for an effect question whose data source says the exposure was assigned at random: each
     #: exposure column with the source's own words (``parts.claim_of``)
     assigned: dict[str, str] = Field(default={}, exclude_if=lambda value: not value)
+    #: what the kept studies found of the size and of the causes, in the review's words
+    earlier_studies: list[str] = Field(default=[], exclude_if=lambda value: not value)
 
 
 class HypothesisSpec(_Doc):
@@ -526,6 +528,7 @@ def tightened(data: Any, doc: DesignInput) -> Any:
                     "measured_after_outcome": c.measured_after_outcome
                     or (too_late and spec.role != "outcome"),
                     "forbidden": c.forbidden or spec.forbidden_reason is not None,
+                    "sensitive": c.sensitive or spec.sensitive,
                     "timing_open": not settled
                     and (c.timing_open or spec.role not in ("id", "other")),
                 }
@@ -641,7 +644,7 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
             {
                 "field": "primary_metric",
                 "value": h.summary_measure,
-                "why": f"The hypothesis names {h.summary_measure}, which the standard does not "
+                "why": f"The hypothesis names {h.summary_measure}, which the platform does not "
                 "offer for this outcome: choose one it offers.",
             }
         )

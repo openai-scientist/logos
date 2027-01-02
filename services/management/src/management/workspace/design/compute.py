@@ -153,7 +153,7 @@ def toolkit(context) -> list[ToolSpec]:
         done = await notebook.run_step(sandbox, backend, given, earlier, code, policy)
         record = MemoryRecord()
         made = add_run(
-            record, command=f"{earlier}\n{code}" if earlier else code, image=sandbox.image(),
+            record, command=f"{earlier}\n{code}" if earlier else code, image=sandbox.image(backend),
             version_id=version,
             tables={"exploration.parquet": hashlib.sha256(given["table"]).hexdigest()},
             execution_status=done.execution_status, output_status=done.output_status,

@@ -547,9 +547,12 @@ async def with_exposure(db: AsyncSession, workspace_id: UUID, designs: list[Desi
             )
     if sealed := [d for d in designs if d.data.sealed is not None]:
         locked, reads = await _locked(db, project_id), await reads_of(db, project_id)
+        withdrawn = await _withdrawn(db, project_id)
         for design in sealed:
             design.data = await with_current_exposure(db, project_id, design.data, reads)
-            design.sealed_held_by = _sealed_holder(locked, design)
+            design.sealed_held_by = _sealed_holder(
+                [x for x in locked if x[0] not in withdrawn], design
+            )
     await run_in_threadpool(_weigh, designs)
 
 
@@ -776,15 +779,38 @@ def locked_family(protocol: dict[str, Any]) -> str | None:
 
 
 async def _locked(db: AsyncSession, project_id: UUID) -> list[tuple[str, dict[str, Any]]]:
-    """The id and the plan of every design of the project that was locked."""
+    """The id and the plan of every design of the project that was locked, the first lock first."""
     rows = await db.scalars(
-        select(StudyRecord).where(
+        select(StudyRecord)
+        .where(
             StudyRecord.study_id == project_id,
             StudyRecord.object_kind == KIND,
             StudyRecord.kind == "object.committed",
-        ).execution_options(include_all_runs=True)
+        )
+        .order_by(StudyRecord.seq)
+        .execution_options(include_all_runs=True)
     )
     return [(r.object_id, (r.payload.get("data") or {}).get("protocol") or {}) for r in rows]
+
+
+async def _withdrawn(db: AsyncSession, project_id: UUID) -> set[str]:
+    """The designs whose last lock was withdrawn before it was handed on: they hold no rows."""
+    rows = await db.execute(
+        select(StudyRecord.object_id, StudyRecord.version, StudyRecord.status)
+        .where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.object_kind == KIND,
+            StudyRecord.status.in_(("committed", "superseded")),
+        )
+        .order_by(StudyRecord.seq)
+    )
+    locked: dict[str, int | None] = {}
+    for object_id, version, status in rows.all():
+        if status == "committed":
+            locked[object_id] = version
+        elif locked.get(object_id) == version:
+            locked[object_id] = None
+    return {object_id for object_id, version in locked.items() if version is None}
 
 
 async def tells_outcome(
@@ -826,7 +852,7 @@ def _sealed_holder(locked: list[tuple[str, dict[str, Any]]], design: Design) -> 
     the family's correction for their number (Holm 1979), so they share the seal."""
     hashes = {design.data.clean_sha256, design.data.source_clean_sha256} - {None}
     seal_id = design.data.sealed.id if design.data.sealed is not None else None
-    for object_id, protocol in locked:
+    for object_id, protocol in dict(locked).items():  # the last lock of each design
         if object_id == design.object_id:
             continue
         asked = protocol.get("question") or {}
@@ -847,6 +873,25 @@ def _sealed_holder(locked: list[tuple[str, dict[str, Any]]], design: Design) -> 
         ):
             return object_id
     return None
+
+
+async def handed_on(db: AsyncSession, project_id: UUID, design_id: str) -> bool:
+    """Whether a locked version of the design was handed on to Execution (``hand_on``): from
+    then on its lock stays, as Execution may have opened the sealed rows with it."""
+    from management.workspace.design.hand_on import HANDED
+
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.object_kind == HANDED,
+            StudyRecord.kind == "object.committed",
+        )
+    )
+    return any(
+        str(m.get("design_id")) == design_id
+        for row in rows
+        for m in ((row.payload or {}).get("data") or {}).get("members") or []
+    )
 
 
 def platform_run(made: Filled) -> str:
@@ -888,7 +933,7 @@ def dry_runs_for(design: Design, plan_hash: str) -> list[dict[str, Any]]:
 
 #: the words of a choice that say who entered it, when the assistant proposed it
 _PROPOSED = {
-    "sesoi": {"why": "Proposed by the assistant with its source, approved by the researcher."}
+    "sesoi": {"why": "Set by the assistant with its source, given or approved by the researcher."}
 }
 #: the same, when the assistant chose it and nobody was asked
 _ALONE = {

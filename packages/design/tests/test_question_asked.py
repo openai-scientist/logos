@@ -15,8 +15,9 @@ from logos_design.critique import (
     critique_problems,
     text_hash,
 )
+from logos_design.export import document
 from logos_design.model import Groups, RowFilter, Sealed
-from logos_design.parts import as_asked
+from logos_design.parts import as_asked, in_hundreds
 from tests.fixtures import (
     bank_data,
     bank_decisions,
@@ -161,6 +162,16 @@ def test_a_size_is_kept_in_the_unit_the_plan_measures_and_told_in_another():
     assert read("roc_auc")[0] == read("points", size=15)[0] == "changed"
 
 
+def test_three_in_a_hundred_and_three_hundredths_are_one_size():
+    """Runs 1230-091316-0bd9 and 1230-094733-d5b7 asked the person to approve the arithmetic."""
+    shares = "risk_difference"
+    assert in_hundreds(3, "percentage points of attendance", 0.03, shares)
+    assert in_hundreds(5, "more in every 100", 0.05, shares)
+    assert not in_hundreds(3, "percentage points", 0.05, shares)  # another size
+    assert not in_hundreds(3, "visits", 0.03, shares)
+    assert not in_hundreds(3, "percent", 0.03, "mean_difference")  # a mean of percents is 3
+
+
 def _read(protocol, answers, **more):
     return critique(protocol, "h", critic_items=None, answers=answers, independent=True, model="m",
                     ran=True, **more)  # fmt: skip
@@ -229,6 +240,14 @@ def test_another_compared_column_or_other_groups_change_the_question():
     assert as_asked(question, gpa_decisions(groups=values)).groups == values
 
 
+def _pairs_of(protocol):
+    admin = {"title": "H1", "version": 1, "status": "draft", "lock_hash": None, "designer": "R",
+             "approver": None, "project": "P", "history": []}  # fmt: skip
+    sections = document(protocol, admin)["sections"]
+    blocks = [b for s in sections for b in s["blocks"] if b["type"] == "pairs"]
+    return [list(row) for b in blocks for row in b["rows"]]
+
+
 def _effect(assigned, **decisions):
     asked = {"claim_kind": "effect", **({"assigned": assigned} if assigned else {})}
     question = gpa_question(hypothesis={"asked": asked, "claim": "associational"})
@@ -245,6 +264,8 @@ def test_groups_assigned_at_random_keep_the_causal_claim():
     said = str(brief(p))
     assert "as drawn at random: “hours were drawn at random for each student”" in said
     assert "not what caused it" not in said
+    # the exported plan names the claim it makes, not the highest one the question allowed
+    assert ["Kind of claim", "causal"] in _pairs_of(p)
 
 
 def test_groups_nobody_assigned_show_a_difference_only():

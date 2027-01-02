@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace as N
 
 import pytest
+from logos_agent.ports import Refused
 from logos_data.review import PERSON, answerable
 from logos_design.critique import (
     answer_problems,
@@ -135,6 +136,25 @@ def test_a_change_of_the_main_number_goes_to_the_critic_which_can_still_stop_it(
     # a number of an earlier point is still not the Protocol's
     assert "not in the Protocol: 4242" in item["text"]
     CritiqueItem.model_validate(item)
+
+
+def test_a_doubt_is_not_lost_for_how_it_names_its_source(monkeypatch):
+    """Of 994 points written in 74 bench runs 83 were refused for a name they cited, and 19 of
+    them never came back: one said that the sealed rows were not independent."""
+    monkeypatch.setattr(critic, "protocol_text", lambda _p: '{"finding-1": "x"}')
+    accept = critic._accept(N(dry_run=None), "", [], [])
+    said = {"where": "sealed rows", "text": "One substance is on both sides.", "harm": "Too sure.",
+            "rule": None, "important": True}  # fmt: skip
+    for cited, kept in (
+        (["Protocol data.sealed"], "Protocol data.sealed"),
+        (["Protocol.estimand.claim"], "Protocol.estimand.claim"),
+        (["settled: critic:0b95:2"], "settled: critic:0b95:2"),
+        (["estimand.unit", "nowhere[2]"], "estimand.unit"),  # what is not there is not kept
+        (["finding-1"], "finding-1"),
+    ):
+        assert accept(said | {"evidence": cited})["ref"] == kept
+    with pytest.raises(Refused, match="nowhere"):
+        accept(said | {"evidence": ["nowhere[2]", "Protocol"]})
 
 
 def test_answering_a_point_starts_no_review_only_a_changed_plan_does(monkeypatch):

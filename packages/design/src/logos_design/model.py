@@ -74,6 +74,10 @@ class ColumnFact(_Strict):
     timing_open: bool = False
     level: DataLevel = "confirmation"
     kind: Literal["continuous", "categorical"] | None = Field(default=None, exclude_if=_none)
+    #: a column about a person that the law or fairness may forbid a decision to use (sex,
+    #: age, nationality), as the hand-on's dictionary marks it; left out of the canonical JSON
+    #: when false, so plans locked before it keep their hash
+    sensitive: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class HandedRule(_Strict):
@@ -416,10 +420,11 @@ class RivalCheck(_Strict):
 class OwnMethod(_Strict):
     """One declared method outside the standard: a model or in-fold step the run function builds,
     or an ``estimator``, how a comparison of groups or a description gets its number and standard
-    error. ``code`` of an estimator is locked with the plan; ``columns``: what else it reads."""
+    error, or a ``metric``, how a model's predictions are scored. ``code`` of an estimator or a
+    metric is locked with the plan; ``columns``: what else an estimator reads."""
 
     id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
-    kind: Literal["model", "step", "estimator"]
+    kind: Literal["model", "step", "estimator", "metric"]
     label: str = Field(min_length=1, max_length=120)
     learns: bool
     why: str = Field(min_length=1)
@@ -427,6 +432,8 @@ class OwnMethod(_Strict):
     columns: list[str] = Field(default=[], exclude_if=_empty)
     #: an estimator run beside the main one, as another reasonable way to the same number
     beside: bool = Field(default=False, exclude_if=lambda v: not v)
+    #: a metric whose smaller value is the better one
+    lower_is_better: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class Diagram(_Strict):
@@ -442,6 +449,17 @@ class PriorEffect(_Strict):
     low: float
     high: float
     note: str = ""
+
+
+class PlannedAnalysis(_Strict):
+    """A secondary analysis the researcher locks with the plan: what it computes and on which
+    rows, and why. It is run after the family is read, reported whatever it shows, and decides no
+    hypothesis; locked before the outcome is read, it is no analysis added after the results."""
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    name: str = Field(min_length=3, max_length=160)
+    what: str = Field(min_length=10, max_length=1200)
+    why: str = Field(min_length=3, max_length=600)
 
 
 class Decisions(_Strict):
@@ -471,6 +489,9 @@ class Decisions(_Strict):
     #: how the units came to be in their group, as the researcher tells it (a draw for each row,
     #: a choice of the ward): what decides which doubts about the comparison hold
     assignment: str | None = Field(default=None, exclude_if=_none)
+    #: where chance put each row in its group and somebody said with what share: the share of the
+    #: first group. The rows are then counted against it, as a draw that lost or moved rows shows
+    drawn_share: float | None = Field(default=None, gt=0, lt=1, exclude_if=_none)
     # the rule step: where the smallest difference comes from, and the researcher's own forecast
     sesoi_basis: SesoiBasis | None = Field(default=None, exclude_if=_none)
     sesoi_source: str | None = Field(default=None, exclude_if=_none)
@@ -496,6 +517,8 @@ class Decisions(_Strict):
 
     own_methods: list[OwnMethod] = Field(default=[], exclude_if=_empty)
     own_method_confirmations: dict[str, str] = Field(default={}, exclude_if=_empty)
+    #: Secondary analyses locked beside the main one (at most six), each reported, none deciding.
+    planned_analyses: list[PlannedAnalysis] = Field(default=[], max_length=6, exclude_if=_empty)
 
     @property
     def exposed(self) -> list[str]:
@@ -519,6 +542,8 @@ class Decisions(_Strict):
             raise ValueError("a smallest difference and 'I don't know' cannot both be given")
         if len({m.id for m in self.own_methods}) != len(self.own_methods):
             raise ValueError("each own method needs a unique ID")
+        if len({a.id for a in self.planned_analyses}) != len(self.planned_analyses):
+            raise ValueError("each planned analysis needs a unique ID")
         return self
 
 
@@ -858,6 +883,16 @@ class Diagnosis(_Strict):
     detectable_high: float | None = Field(default=None, exclude_if=_none)
     inflation: float | None = Field(default=None, exclude_if=_none)
 
+    @property
+    def power_words(self) -> str:
+        """The power at the smallest difference as it is judged: a band when the spread was read
+        as one ("60% to 95%"), since ``adequate`` reads the lower edge. The upper edge alone said
+        "power is 95%: a 'no difference' result would mean little"."""
+        if self.power_at_sesoi is None:
+            return ""
+        high, low = f"{self.power_at_sesoi:.0%}", self.power_at_sesoi_low
+        return high if low is None or f"{low:.0%}" == high else f"{low:.0%} to {high}"
+
 
 class Fork(_Strict):
     """The robustness step: another reasonable way to analyse, run beside the planned one."""
@@ -866,7 +901,7 @@ class Fork(_Strict):
     name: str
     change: str
     why: str
-    source: Literal["standard", "limitation", "rival", "data_stage", "design"]
+    source: Literal["standard", "limitation", "rival", "data_stage", "design", "researcher"]
     kept: bool = True
     reason_off: str | None = None
     #: a rival's check code can run: ``{"adjust_for": column}`` or ``{"restrict": filter}``

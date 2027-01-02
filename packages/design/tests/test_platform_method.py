@@ -284,6 +284,26 @@ def test_the_rehearsal_tells_a_method_that_forgets_what_is_to_be_held_equal(tmp_
     assert "crude" in note.message and "held equal" in note.message
 
 
+def test_a_group_that_goes_up_and_down_with_a_column_is_compared_in_narrow_steps(tmp_path):
+    """1230-054803-4edd: an outcome made up to follow such a group told a person that the range of
+    their number misses in 98% of tries. The rows themselves say what the curve leaves in."""
+    rng = np.random.default_rng(3)
+    x = rng.uniform(size=4000)
+    wave = np.sin(40 * x)
+    t = pd.DataFrame({"x": x, "z": rng.normal(size=4000),
+                      "g": np.where(rng.random(4000) < 0.5 + 0.4 * wave, "a", "b")})  # fmt: skip
+    t["y"] = 2 * wave + rng.normal(size=4000)  # the group does nothing
+    _, curve = _run(_made(tmp_path, "curve"), t, adjust=["x", "z"])
+    said, steps = _run(_made(tmp_path, "steps"), t, adjust=["x", "z"], in_steps=True)
+    assert curve[1] > 1 and abs(steps[0]) < 0.35
+    assert "; x also in narrow steps" in said["method"]
+    # a column the groups do not follow so finely changes nothing, and the check says so by itself
+    plain = t.assign(g=rng.choice(["a", "b"], 4000))
+    _, was = _run(_made(tmp_path, "was"), plain, adjust=["x", "z"])
+    _, now = _run(_made(tmp_path, "now"), plain, adjust=["x", "z"], in_steps=True)
+    assert (was == now).all()
+
+
 def test_an_estimator_of_the_study_gives_the_number_and_the_rehearsal_tells_which_holds(tmp_path):
     """Two live designs stopped because rows in time were alike and the menu had no answer: a
     draw for each row needs none, a draw for whole days does, and the study can write it."""
@@ -456,3 +476,90 @@ def test_a_group_with_no_event_is_not_taken_as_known(tmp_path):
     design = np.column_stack([side, np.ones(1000), x])
     fit = sm.OLS((t.y == "yes").to_numpy(dtype=float), design).fit(cov_type="HC3")
     assert high - low == pytest.approx(2 * 1.962 * fit.bse[0], rel=0.01)
+
+
+def _levels(rng, n, effects, ratio=1.0, units=None):
+    """Groups drawn by lot, in two levels (or as many as ``effects``) with their own effect."""
+    level = np.arange(n) % len(effects) if units is None else units % len(effects)
+    g = rng.random(n) < 0.5 if units is None else (units // len(effects)) % 2 == 0
+    noise = rng.normal(size=n) * np.where(level == 0, ratio, 1.0)
+    if units is not None:
+        noise = noise + rng.normal(size=units.max() + 1)[units]
+    y = 2.0 * level + np.array(effects)[level] * g + noise
+    return pd.DataFrame({"g": np.where(g, "a", "b"), "s": level, "y": y})
+
+
+def test_a_declared_subgroup_gives_each_level_its_number_and_one_test_of_their_difference(tmp_path):
+    t = _levels(np.random.default_rng(1), 400, (0.0, 1.0))
+    facts, _ = _run(tmp_path, t, subgroups=["s"])
+    (found,) = facts["subgroups"]
+    for level, rows in t.groupby("s"):
+        alone = stats.ttest_ind(rows.y[rows.g == "a"], rows.y[rows.g == "b"], equal_var=False)
+        got = found["levels"][level]
+        assert (got["level"], got["n"]) == (str(level), 200)
+        low, high = alone.confidence_interval()
+        assert [got["low"], got["high"]] == pytest.approx([low, high], rel=0.02)
+    assert found["p"] < 0.001 and found["why"] is None
+    assert "subgroups" not in _run(tmp_path, t)[0]
+
+
+def test_levels_that_share_too_few_units_or_hold_too_few_rows_are_not_tested(tmp_path):
+    t = _levels(np.random.default_rng(1), 400, (0.0, 1.0)).assign(u=np.arange(400) // 80)
+    (found,) = _run(tmp_path, t, units=["u"], subgroups=["s"])[0]["subgroups"]
+    assert found["p"] is None and "more than one level" in found["why"]
+    assert all("estimate" in x for x in found["levels"])
+    few = _visits(np.random.default_rng(1), 40, (1, 1))
+    few = few[(few.s == 0) | (few.u < 3)]  # 40 people, three of them in one of the levels
+    (found,) = _run(tmp_path, few, units=["u"], subgroups=["s"])[0]["subgroups"]
+    assert found["p"] is None and "fewer than 6 units in a level" in found["why"]
+    t["s"] = ["rare"] + ["rest"] * 399
+    (found,) = _run(tmp_path, t, subgroups=["s"])[0]["subgroups"]
+    assert found["p"] is None and "why" in found["levels"][0]
+    t["s"] = np.arange(400)
+    (found,) = _run(tmp_path, t, subgroups=["s"])[0]["subgroups"]
+    assert not found["levels"] and "400 values" in found["why"]
+
+
+def _visits(rng, people, effects, per=12):
+    """Each person in both groups and in every level, one more alike within a level."""
+    who = np.repeat(np.arange(people), per)
+    level = np.tile(np.arange(per) % len(effects), people)
+    g = rng.permuted(np.tile(np.arange(per) < per // 2, (people, 1)), axis=1).ravel()
+    own = rng.normal(size=people)[who] * (0.7 + 0.5 * g)
+    own += 0.5 * rng.normal(size=(people, len(effects)))[who, level]
+    y = own + np.array(effects)[level] * g + rng.normal(size=len(who))
+    return pd.DataFrame({"g": np.where(g, "a", "b"), "s": level, "y": y, "u": who})
+
+
+def test_levels_that_share_their_units_are_tested_by_leaving_units_out(tmp_path):
+    rng = np.random.default_rng(3)
+    for effects, clear in (((0.0, 1.5), True), ((1.0, 1.0), False)):
+        facts, _ = _run(tmp_path, _visits(rng, 40, effects), units=["u"], subgroups=["s"])
+        (found,) = facts["subgroups"]
+        assert found["why"] is None and (found["p"] < 0.001) is clear
+
+
+@pytest.mark.slow
+def test_the_test_of_levels_that_share_units_keeps_its_level(tmp_path):
+    rng = np.random.default_rng(5)
+    space = _harness(tmp_path, _visits(rng, 12, (1, 1, 1)), units=["u"], subgroups=["s"])
+    p = [_again(space, tmp_path, _visits(rng, 12, (1, 1, 1)))[0]["subgroups"][0]["p"]
+         for _ in range(300)]  # fmt: skip
+    assert 0.02 < np.mean(np.array(p) < 0.05) < 0.08
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("effects, units", [((1, 1), False), ((1, 1, 1, 1), False),
+                                            ((1, 1), True)])  # fmt: skip
+def test_the_subgroup_test_keeps_its_level_where_the_effect_is_the_same(tmp_path, effects, units):
+    """Uneven spread, small levels, and whole units drawn into the groups."""
+    rng = np.random.default_rng(7)
+    who = np.repeat(np.arange(24), 5) if units else None
+    of = ["u"] if units else []
+
+    def one():
+        return _levels(rng, 120, effects, ratio=3.0, units=who).assign(u=who if units else 0)
+
+    space = _harness(tmp_path, one(), units=of, subgroups=["s"])
+    p = [_again(space, tmp_path, one())[0]["subgroups"][0]["p"] for _ in range(400)]
+    assert 0.02 < np.mean(np.array(p) < 0.05) < 0.08

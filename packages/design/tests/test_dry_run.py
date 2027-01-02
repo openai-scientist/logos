@@ -24,9 +24,9 @@ np = pytest.importorskip("numpy")
 from logos_design import fill  # noqa: E402
 from logos_design.check import plan, report, sandbox_files, twin_splits  # noqa: E402
 from logos_design.model import ColumnFact, OwnMethod  # noqa: E402
-from logos_design.runfn import (
+from logos_design.runfn import (  # noqa: E402
     configs,
-    source,  # noqa: E402
+    source,
     tuned,
 )
 from tests.fixtures import (  # noqa: E402
@@ -247,6 +247,18 @@ def make_unstable(seed):
     dry, _ = _run(tmp_path, protocol, _bank_table(), text)
     assert dry.status == "mismatch"
     assert any("same seed did not reproduce" in issue.message for issue in dry.problems)
+
+
+def test_a_model_against_the_constant_baseline_passes_the_dry_run(tmp_path):
+    """The constant prediction is built, checked and scored like any model; its ROC AUC
+    is 0.5 on every fold."""
+    protocol = _bank_protocol(
+        arms=["model:logistic_regression", "model:constant"], primary_metric="roc_auc"
+    )
+    dry, scores = _run(tmp_path, protocol, _bank_table(), source(protocol))
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    ids = {c.model: c.id for c in protocol.matrix}
+    assert {f["roc_auc"] for f in scores["configs"][ids["constant"]]} == {0.5}
 
 
 def test_a_model_with_nothing_to_search_passes_beside_the_tuned_ones(tmp_path):

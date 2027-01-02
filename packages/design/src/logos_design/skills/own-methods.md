@@ -53,9 +53,9 @@ weighting by the chance of being in a group, a forest for the covariates with re
 a trimmed sample are other schools' answers. Say which assumption each one changes.
 
 The rehearsal gives each `missed` and `half_width` with no difference in the rows; where columns are
-held equal, `groups_differ` says whether the way really holds them equal. `finer_pattern` appears
-when the groups go up and down with a held column more often than its curve can: compare rows alike
-on it in narrow steps. `own_spread` keeps the spread of these rows where it goes with an amount.
+held equal, `groups_differ` says whether the way really holds them equal. The platform
+also runs the comparison in narrow steps of each held number the groups follow more finely than a
+curve can (`in_steps`), beside the main one: nothing to write for that. `own_spread` keeps the spread of these rows where it goes with an amount.
 Among the ways that miss about 5% in every case and recover a planted difference, the narrower one
 says more: let it lead, unless how the data came about speaks for another, and write why. This
 choice is made before any result, so it is no search for a favourable number.

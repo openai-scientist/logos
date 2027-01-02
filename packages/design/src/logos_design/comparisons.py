@@ -42,7 +42,7 @@ TESTS: dict[str, Test] = {
         "and the platform's own method answers, it follows them (Lumley 2010).",
     ),
     "bootstrap_stability": Test(
-        "stability", "Cluster-wise stability under resampling (Hennig 2007)."
+        "stability", "How alike two clusterings of resampled rows are (adjusted Rand index)."
     ),
     "fdr_screen": Test(
         "screen",

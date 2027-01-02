@@ -55,6 +55,7 @@ def missing_plan(
     shares: dict[str, float] | None,
     s: Standard,
     complete: float | None = None,
+    sealed: bool = True,
 ) -> MissingPlan:
     """How missing values are handled. ``uses``: each column the plan reads and how (outcome,
     group, adjust, feature); ``shares``: the share missing of each, from the data host;
@@ -89,7 +90,8 @@ def missing_plan(
         primary = "none"
     elif question.question_type in PREDICTIVE:
         primary = "impute_in_fold"
-        sensitivity.append(texts.get("sens_complete_case", ""))
+        if sealed:  # two models are compared apart there alone
+            sensitivity.append(texts.get("sens_blank_rows", ""))
     elif any(held):
         # a filled value holds its column equal only in part, and the difference left over is
         # read as an effect of the group: 95% of studies with none found one (20% blank, 2,000
@@ -332,19 +334,31 @@ def parameters_of(features: list[str], levels: dict[str, int] | None) -> int:
 
 # --- subgroups ------------------------------------------------------------------------------------
 
+#: most values a subgroup is read in, as the sandbox reads it (``LEVELS`` of its harness and scorer)
+LEVELS = 30
 
-def subgroup_plan(question: QuestionFacts, d: Decisions, s: Standard) -> SubgroupPlan:
+
+def subgroup_plan(
+    question: QuestionFacts,
+    d: Decisions,
+    s: Standard,
+    sealed: bool = True,
+    counted: dict[str, int] | None = None,
+) -> SubgroupPlan:
+    """``counted``: how many values each declared column takes on the rows answered on."""
+    counted = counted or {}
     t = _table(s, "subgroups")
     texts: dict[str, str] = t.get("text", {})
-    test = texts.get(
-        "test_predictive" if question.question_type in PREDICTIVE else "test_groups", ""
-    )
+    models = "test_predictive" if sealed else "test_no_sealed"
+    test = texts.get(models if question.question_type in PREDICTIVE else "test_groups", "")
     found = [
         Subgroup(
             column=g.column,
             reason=g.reason,
             direction=g.direction,
-            test=test,
+            test=texts.get("test_many", "").format(n=counted[g.column], most=LEVELS)
+            if counted.get(g.column, 0) > LEVELS
+            else test,
             credible=[
                 x
                 for x, ok in (

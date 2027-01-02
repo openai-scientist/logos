@@ -68,9 +68,15 @@ def key_of(protocol: Protocol) -> str | None:
         },
         # rows that repeat a unit: how alike they are is read too
         **({"units": by} if (by := protocol.validation.group_by) else {}),
+        **({"subgroups": parts} if (parts := _parts(protocol)) else {}),
     }
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _parts(protocol: Protocol) -> list[str]:
+    """The columns of the subgroups the plan declares."""
+    return sorted({g.column for g in protocol.decisions.subgroups})
 
 
 def _named(protocol: Protocol) -> set[str]:
@@ -293,9 +299,7 @@ def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | N
     )
 
 
-def _plan_facts(
-    protocol: Protocol, whole, answered, explore, outcome, kept
-) -> dict[str, Any]:
+def _plan_facts(protocol: Protocol, whole, answered, explore, outcome, kept) -> dict[str, Any]:
     """What the analysis plan reports before any result, never with the outcome beside another
     column: the share missing of each column read (the outcome's on the exploration rows only;
     models are fitted on the other rows too, so theirs is counted on every row),
@@ -321,6 +325,9 @@ def _plan_facts(
         c: int(answered[c].nunique()) for c in protocol.adjust_for
         if c in answered.columns and wordy(answered[c])
     }  # fmt: skip
+    found["subgroup_levels"] = {
+        c: int(answered[c].nunique()) for c in _parts(protocol) if c in answered.columns
+    }
     if tried := [f for f in _tried(protocol) if f.column in explore.columns]:
         # the open rows alone, and those with an outcome: a blank price is left out already. A
         # blank in a column held equal may be filled in, so such a row counts

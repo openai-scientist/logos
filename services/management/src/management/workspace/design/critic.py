@@ -203,13 +203,14 @@ def _accept(protocol: Protocol, told: str, held: list[float], notes: list[dict[s
         rule, text = point["rule"] or "", point["text"]
         if rule and rule not in LEVEL_ONE:
             raise Refused("rule is one of: " + ", ".join(LEVEL_ONE) + "; or left out")
-        cited = point["evidence"]
         # a name it was shown, at any depth: rivals[0].testable is of rivals, T3 is a row's id
-        first = {e: re.split(r"[\s.,\[]", e)[0] for e in cited}
-        if wrong := [e for e, name in first.items()
-                     if not {e, name} & parts and f'"{name}"' not in seen]:  # fmt: skip
+        named = {e: re.split(r"[\s.,:\[]", re.sub(r"^Protocol[\s.]+", "", e))[0]
+                 for e in point["evidence"]}  # fmt: skip
+        # a doubt stands on what it cites that is there; one misnamed source does not lose it
+        cited = [e for e, name in named.items() if {e, name} & parts or f'"{name}"' in seen]
+        if not cited:
             raise Refused(
-                f"no part of the Protocol is named {', '.join(wrong)}: cite one of "
+                f"no part of the Protocol is named {', '.join(named)}: cite one of "
                 f"{', '.join(sorted(parts))}"
             )
         unsourced = list(dict.fromkeys(unknown(f"{text} {point['harm']}", held)))

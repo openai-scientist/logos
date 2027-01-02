@@ -14,7 +14,7 @@ from logos_design import check, fill, precision
 from logos_design.fill import Aggregates
 from logos_design.inputs import DesignInput, prefilled, question_of, tightened
 from logos_design.model import Decisions
-from logos_design.science import e_value
+from logos_design.science import LEVELS, e_value
 
 
 def _gpa(agg: dict[str, Any] | None = None, **decisions: Any):
@@ -96,6 +96,40 @@ def test_rileys_criteria_for_a_binary_outcome():
 def test_a_subgroup_measured_after_time_zero_is_refused():
     late = _gpa(subgroups=[{"column": "gio_tu_hoc", "reason": "Study hours change the effect"}])
     assert "SUBGROUP_INVALID" in _codes(late)
+
+
+def test_a_plan_that_keeps_no_row_aside_promises_nothing_on_such_rows():
+    """Two models are compared apart in levels on the sealed rows alone."""
+    for data, kept in ((bank_data(), True), (bank_data(sealed=None), False)):
+        level = {} if kept else {"level": "exploration"}
+        plan = fill(
+            bank_question(), data,
+            bank_decisions(subgroups=[{"column": "age", "reason": "Older clients"}], **level),
+            aggregates=Aggregates(n=4000, p_a=0.2, levels={}, missing={"age": 0.1}),
+        ).protocol  # fmt: skip
+        said = plan.subgroups.subgroups[0].test + " ".join(plan.missing.sensitivity)
+        assert ("compared apart on the rows" in said, "this plan keeps none" in said) == (
+            kept, not kept)  # fmt: skip
+
+
+@pytest.mark.parametrize("values", [30, 31])
+def test_a_subgroup_of_too_many_values_is_told_while_it_can_still_be_changed(values):
+    """The run reads none of its levels, which was found only once the plan had been locked."""
+    for file, body in check.sandbox_files().items():
+        if file in ("harness.py", "score.py"):
+            assert f"\nLEVELS = {LEVELS}\n".encode() in body.replace(b"\r\n", b"\n")
+    made = _gpa({"subgroup_levels": {"nam_hoc": values}},
+                subgroups=[{"column": "nam_hoc", "reason": "They may work less"}])  # fmt: skip
+    many = values > LEVELS
+    assert _codes(made).get("SUBGROUP_INVALID") is (False if many else None)
+    assert ("takes 31 values" in made.protocol.subgroups.subgroups[0].test) == many
+
+
+def test_the_sandbox_gets_the_column_of_a_declared_subgroup():
+    """A run on real data would stop on it: the plan named a column nothing else of it reads."""
+    held = _gpa(subgroups=[{"column": "nam_hoc", "reason": "Older students may work less"}])
+    assert "nam_hoc" not in held.protocol.adjust_for
+    assert "nam_hoc" in check.columns(held.protocol)
 
 
 @pytest.mark.parametrize("groups", [

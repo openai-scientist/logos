@@ -79,7 +79,7 @@ def test_a_model_predicted_to_score_lower_is_not_read_as_predicted_better():
 def test_an_exploration_reads_every_result_as_a_lead():
     p = _filled(gpa_input(), level="exploration").protocol
     assert any(r.id == "exploration" for r in p.readings)
-    assert p.readings[0].say.startswith("As a lead only")
+    assert p.readings[0].say.startswith("In these rows")
 
 
 def test_a_hypothesis_of_no_difference_is_supported_only_by_equivalence():

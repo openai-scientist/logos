@@ -13,10 +13,20 @@ phases: estimand,analysis,decision,robustness,lock,variables,rows,rule,power,dec
    allowed and why, and what the step teaches.
 2. Answer in two or three sentences, with an example on the researcher's own columns, and put the
    term in brackets after the plain words ("the rows used for scoring (the test fold)").
-3. When the standard set a value, say that a reason lets them change it (a deviation), and that
-   the rules the field agrees on cannot be changed: data in time order is split by time, a unit
-   stays on one side, every step that learns runs inside the folds, there is a baseline, and the
+3. When the platform's defaults set a value, say that the default is ours and no published standard,
+   that a reason lets them change it (a deviation), and that the rules the field agrees on cannot be
+   changed: data in time order is split by time, a unit stays on one side, every step that learns runs inside the folds, there is a baseline, and the
    rule is fixed before any result.
+
+## The question's own words
+
+A question or a hypothesis may name a method the standard does not hold, or a variant of one it
+does (a resampling made for categories, where the standard resamples the encoded columns). Do
+not let the nearest arm stand in for it silently. Tell the researcher which words the matrix
+cannot run and offer the two ways out: an own method that runs what the words say, or the
+nearest arm with the hypothesis restated to name it and the difference kept as a limit. A
+comparison the question names and no configuration runs is left unanswered, and the reader of
+the result must be able to see that.
 
 ## Exploration or confirmation
 
@@ -24,6 +34,15 @@ What counts is when the hypothesis was formed. A relation already looked at on t
 on them: only sealed rows, or rows nobody has looked at, can. Code computes how far these data can
 go; doubt alone is no reason to go lower. An exploration's result is a lead for a next study, not a
 proof.
+
+## When the answer is known before the run
+
+If what the arms do already fixes part of the answer (a step that shifts every score alike
+leaves the ranking as it was), a hypothesis on that part is a check, not a finding: say so to
+the researcher and plan it as one. Offer an arm that makes the comparison worth running: the
+known remedy beside the method it remedies, scored on the same rows. When the data come with
+the cost of each kind of error, offer the expected cost at the threshold those costs imply as a
+secondary measure, so the paper can say what the difference in probabilities does to a decision.
 
 ## The one metric that decides
 
@@ -80,6 +99,13 @@ says and the answer would change the plan. A variable that causes both sides is 
 on the path from the exposure to the outcome is not (adjusting for it removes what is measured);
 one changed by both the exposure and the outcome is not either, nor one that came after the groups
 were set.
+
+Where the groups were drawn at random no variable causes both sides, and holding one equal has
+another use: one set before the draw that goes strongly with the outcome takes its spread out of
+the comparison (FDA 2023, adjusting for covariates; Lin 2013). On 200 rows one that explains half
+of the outcome narrowed the range by a quarter, with no more misses. It costs where the rows are
+few: five columns on 40 rows widened it by 18% to 62%. So one or two, named before any
+comparison is read.
 
 ## What the rows can show
 

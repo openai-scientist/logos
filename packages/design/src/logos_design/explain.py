@@ -32,6 +32,7 @@ STEP_OF = {
     "features": "variables",
     "known_before": "rows",
     "assignment": "rows",
+    "drawn_share": "rows",
     "missing_mechanism": "rows",
     "missing_reason": "rows",
     "missing": "rows",

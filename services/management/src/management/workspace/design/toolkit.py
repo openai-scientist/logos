@@ -36,7 +36,7 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.projects.models import ProjectMembership
-from management.workspace import report
+from management.workspace import report, settled
 from management.workspace import review as reviews
 from management.workspace.design import (
     aggregates,
@@ -84,10 +84,13 @@ SUGGESTIBLE = (
     "sesoi_basis",
     # how the units came to be in their group, which decides what doubts hold
     "assignment",
+    "drawn_share",
     # why values are missing, and subgroups declared before any result
     "missing_mechanism",
     "missing_reason",
     "subgroups",
+    # secondary analyses locked with the plan: reported whatever they show, deciding nothing
+    "planned_analyses",
     # how the plan tells the rival explanations apart
     "rival_checks",
     "forks_off",
@@ -555,7 +558,7 @@ def design_toolkit(context) -> list[ToolSpec]:
                 values = {x.field: value}
                 if x.field == "primary_metric" and value is not None:
                     offered, locked = offered_metrics(
-                        design.question.question_type, design.data, load()
+                        design.question.question_type, design.data, load(), design.decisions
                     )
                     if value not in offered:
                         raise Refused(locked.get(str(value)) or (
@@ -659,7 +662,10 @@ def design_toolkit(context) -> list[ToolSpec]:
           known of these data before the plan; forks_off [{"id", "reason"}], the platform's own
           checks beside it you leave out
         - groups {"a": [{"column", "op": "==", "value"}], "b": [...], "a_label", "b_label"};
-          assignment: how each row came to be in its group, as the researcher tells it
+          assignment: how each row came to be in its group, as the researcher tells it;
+          drawn_share: only where they or a document say chance put each row in its group and with
+          what share, that of ``a`` among the rows of these two groups (0.5 for half and half, and
+          for two of three equal groups), to every digit: the rows are counted against it
         - exposure, for a relation with an amount in place of groups, {"column", "step",
           "words"}: the answer is the change in the outcome with ``step`` more of it, so give a
           step a person thinks in (10, "10 minutes of exercise") and the size that matters for
@@ -668,8 +674,13 @@ def design_toolkit(context) -> list[ToolSpec]:
           "yes"|"no"|"maybe"|"unknown", "changed_by_outcome": "yes"|"no"|"unknown"}];
           the answer says back what the main number holds equal (``held_equal``) and what only a
           comparison beside it takes into account (``only_beside``)
+        - subgroups [{"column", "reason", "direction"}], read beside the main answer: a column set
+          before the groups (for a prediction, known when it is made), with few levels, where an
+          earlier study or a mechanism says the effect differs. Each level gets its number and one
+          test says whether they differ, never in place of the main answer; name few
         - sesoi: the smallest difference that matters, above 0, in the outcome's own unit, its
-          reason saying where it comes from; null only when no amount can be justified
+          reason saying where it comes from, in the researcher's own words where they gave it;
+          null only when no amount can be justified
         - statement: the plan's one plain sentence, what will be concluded, from which number and
           size, and when it stays open (one the researcher wrote is kept)
         - intercurrent: only what happens to a case after the start and changes what its outcome
@@ -686,8 +697,10 @@ def design_toolkit(context) -> list[ToolSpec]:
           cannot be tried. A check tries a doubt only where it leaves out, or reads otherwise,
           the rows in doubt. Execution carries them out after the lock (``checks_beside_it``)
         - diagram {"nodes": [{"name", "measured"}], "edges": [["cause", "effect"]]}, which the
-          columns held equal are checked against; prior_evidence [{"source", "metric", "low",
-          "high"}], the published effects the size is read beside"""
+          columns held equal are checked against; prior_evidence [{"source": the
+          study by its title and year, "metric": the plan's own, "low", "high", "note": how it was
+          worked out, what differs there and how far the open rows are from it}], the published
+          effects the size is read beside, shown to the person: words they follow"""
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
@@ -717,9 +730,12 @@ def design_toolkit(context) -> list[ToolSpec]:
                 and decision.meant(after.decisions, name) != decision.meant(design.decisions, name))
             }  # fmt: skip
             accepted_fields, step = list(design.accepted), design
+            theirs_said = [x["text"] for x in await settled.person_said(db, workspace, own=True)]
             for name, (values, why_one) in choices.items():
                 step = decision.changed(step, values)
                 theirs = by if name in shown else None
+                if name == "sesoi" and researcher.gave(values[name], why_one, theirs_said):
+                    theirs = theirs or str(context.user_id)
                 if theirs:
                     accepted_fields = list(dict.fromkeys([*accepted_fields, name]))
                 await service.change(
@@ -872,7 +888,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         title="Declare a method written for this study", current=True,
     )  # fmt: skip
     async def design_own_method(
-        kind: Literal["model", "step", "estimator"],
+        kind: Literal["model", "step", "estimator", "metric"],
         id: str,
         label: str,
         learns: bool,
@@ -881,38 +897,45 @@ def design_toolkit(context) -> list[ToolSpec]:
         code: str = "",
         columns: list[str] = [],  # noqa: B006 - never changed
         beside: bool = False,
+        lower_is_better: bool = False,
         remove: bool = False,
         design_id: str = "",
     ) -> Result:
         """Write a method of your own. ``label``: its title for the researcher, in words, on every
         card and in the report ("Stones of the same size, matched in pairs"); ``id`` is only yours.
 
-        A ``model`` or ``step`` (prediction, comparison of methods) is implemented in the run
-        function. An ``estimator`` (comparison of groups, description) is ``code`` here:
+        A ``model`` or ``step`` (prediction, comparison of methods, forecast, clusters, ablation:
+        there ``own:<id>`` of a step is an arm to take out) is implemented in the run function. A
+        ``metric`` (those but clusters) is ``code`` here: ``score(y, prediction)`` returning one
+        number, a probability being the prediction of a yes or no: what a decision costs, a share
+        found among those acted on, an error weighted as the question weighs it. Its ``id`` is
+        then the ``primary_metric`` and is read by people: name it in words; ``lower_is_better``
+        where it is. An ``estimator`` (comparison of groups, description) is ``code`` here:
         ``estimate(rows, y, group, adjust_for)`` returning (estimate, standard error, degrees of
         freedom or None). ``rows``: a DataFrame in file order with the columns to hold equal and
         ``columns``, whatever else it needs (a time, a unit), only the rows with a known outcome
         and a group: it cannot count or fill missing outcomes; ``y``: the outcome as numbers;
         ``group``: 1 for the first group, 0 for the second, None in a description;
-        ``adjust_for``: names to hold equal. numpy, pandas, scipy, statsmodels and scikit-learn
-        are there: errors clustered by day, Newey-West, a block bootstrap, a mixed model,
-        matching. The estimate stays the plan's difference of means or shares. The dry run says
-        how often its interval errs where the answer is known, and the platform's own method runs
-        beside it. ``beside``: another way to the same number, resting on other assumptions
+        ``adjust_for``: names to hold equal. numpy, pandas, scipy, statsmodels, patsy and
+        scikit-learn are there: errors clustered by day, Newey-West, a block bootstrap, a mixed
+        model, matching. The estimate stays the plan's difference of means or shares. The dry run
+        says how often its interval errs where the answer is known, and the platform's own method
+        runs beside it. ``beside``: another way to the same number, resting on other assumptions
         (matching or weighting beside a regression, another shape of a covariate, a test on
         a trimmed sample): write as many as teach something. In a comparison the dry run
         rehearses each (how often it errs,
         how wide its interval is) before the plan is locked, so choose the main one from that;
         Execution runs them all and says whether the conclusion rests on the choice. A new
         estimator without ``beside`` takes the main one's place. The same ``id`` again replaces it
-        (with no code it keeps its own); only ``remove`` takes it out. ``code``, ``columns`` and
-        ``beside`` are an estimator's: a model or step ignores them."""
+        (with no code it keeps its own); only ``remove`` takes it out."""
+        coded = kind in ("estimator", "metric")
         try:
             method = OwnMethod(
                 id=id, kind=kind, label=label, learns=learns, why=why_text.strip(),
-                code=code if kind == "estimator" else None,
+                code=code if coded else None,
                 columns=columns if kind == "estimator" else [],
                 beside=beside and kind == "estimator",
+                lower_is_better=lower_is_better and kind == "metric",
             )  # fmt: skip
         except ValidationError as error:
             wrong = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
@@ -925,7 +948,7 @@ def design_toolkit(context) -> list[ToolSpec]:
             if remove and had is None:
                 declared = ", ".join(m.id for m in methods) or "none"
                 raise Refused(f"no method {id} is declared (declared: {declared})")
-            if had is not None and kind == "estimator" and not code.strip():
+            if had is not None and had.kind == kind and coded and not code.strip():
                 method = method.model_copy(update={
                     "code": had.code, "columns": columns or had.columns,
                     "beside": beside or had.beside,

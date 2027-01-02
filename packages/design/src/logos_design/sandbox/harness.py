@@ -366,18 +366,27 @@ def splits(y):
         origins = int(PLAN.get("origins") or 5)
         if scheme == "rolling_origin":
             order = np.argsort(key.to_numpy(), kind="stable")
-            blocks = np.array_split(order, origins + 1)
-            for f in range(1, origins + 1):
-                out.append((0, f - 1, base, np.concatenate(blocks[:f]), blocks[f]))
+            # rows of one time stay on one side: each cut moves to the nearest change of time
+            changes = np.r_[np.unique(key.to_numpy()[order], return_index=True)[1], n]
+            even = np.cumsum([len(b) for b in np.array_split(order, origins + 1)])[:-1]
+            cuts = np.unique([changes[np.abs(changes - at).argmin()] for at in even])
+            cuts = [int(at) for at in cuts if 0 < at < n]
+            for f, (at, end) in enumerate(zip(cuts, [*cuts[1:], n], strict=True)):
+                out.append((0, f, base, order[:at], order[at:end]))
         else:
             units = unit_key()
             first = pd.Series(key.to_numpy()).groupby(units.to_numpy()).min().sort_values()
             blocks = np.array_split(first.index.to_numpy(), origins + 1)
+            order = key.to_numpy()
             for f in range(1, origins + 1):
                 before = set(np.concatenate(blocks[:f]))
                 now = set(blocks[f])
-                train = np.flatnonzero(units.isin(before).to_numpy())
                 test = np.flatnonzero(units.isin(now).to_numpy())
+                # forward chaining: a unit seen earlier trains only on its rows before the first
+                # scoring row, so no row after the origin is learned from (L3.1) and no unit is on
+                # both sides (L3.2)
+                cut = np.nanmin(order[test]) if len(test) else np.inf
+                train = np.flatnonzero(units.isin(before).to_numpy() & (order < cut))
                 out.append((0, f - 1, base, train, test))
     elif scheme == "sealed_part":
         # Execution's confirmation: the models learn on every development row (the first
@@ -474,6 +483,38 @@ def own_pipeline(runfn, config, estimator, seed):
     return checks
 
 
+def constant_floor(y, every):
+    """What any model of the run must beat: on each split, the mean of the outcome of the
+    training rows (the share of positives of a binary outcome) predicted for every scoring row.
+    Platform code writes it for every design, whatever configurations the plan names, and the
+    scorer scores it beside them; it reads no column and is no configuration of the plan."""
+    if PLAN["question_type"] == "cluster":
+        return
+    rows = []
+    for repeat, fold, _seed, train, test in every:
+        known = y[train][~np.isnan(y[train])]
+        test = test[~np.isnan(y[test])]
+        if not len(known) or not len(test):
+            continue
+        rows.append(
+            pd.DataFrame(
+                {"row": test, "repeat": repeat, "fold": fold, "value": float(known.mean())}
+            )
+        )
+    if rows:
+        pd.concat(rows, ignore_index=True).to_parquet("floor.parquet")
+
+
+def chosen(est):
+    """The hyperparameters a fitted search chose (``best_params_``), on the estimator or a step
+    of its pipeline, by their own names; None when nothing was searched. Settings, never data."""
+    for part in [est, *[step for _, step in getattr(est, "steps", [])]]:
+        found = getattr(part, "best_params_", None)
+        if isinstance(found, dict):
+            return {str(k).split("__")[-1]: _plain(v) for k, v in found.items()}
+    return None
+
+
 def _fit(estimator, X, y, units):
     if units is not None and hasattr(estimator, "cv"):
         estimator.fit(X, y, groups=units)
@@ -498,6 +539,7 @@ def run_models(y, frame, out):
     hashes = pd.util.hash_pandas_object(frame, index=False).to_numpy()
     out["splits"] = [leakage_facts(train, test, hashes) for _, _, _, train, test in every]
     out["features"] = list(frame.columns)
+    constant_floor(y, every)
     for config in PLAN["configs"]:
         record = {"id": config["id"], "folds": 0, "seconds": 0.0}
         # a configuration of a comparison of sets of columns reads its own set only
@@ -538,6 +580,9 @@ def run_models(y, frame, out):
                         fit_y = fit_y.astype(int)
                     fit_units = units.iloc[train[keep]].to_numpy() if units is not None else None
                     _fit(est, fit_x, fit_y, fit_units)
+                    picked = chosen(est)
+                    if picked is not None:
+                        record.setdefault("chosen", []).append(picked)
                     test = test[~np.isnan(y[test])]
                     value = predicted(est, X.iloc[test])
                     rows.append(
@@ -1140,32 +1185,30 @@ def as_many_as_answer(keep, units):
     return np.isin(names, drawn)
 
 
-def in_steps(table, side, cells=20):
-    """What the side follows of a held column beyond its curve, standardized; None where it follows
-    nothing more. The curve bends three times at most, so a side that goes up and down with a
-    column more often is not held equal by it. Each half of the rows is told by the averages of the
-    other half, cell by cell, so that chance shows no pattern. No outcome is read."""
+def in_steps(table, side):
+    """``table`` with a level for each narrow step of the numbers the side follows beyond their
+    curve: a curve bends three times at most, so a side that goes up and down with a column more
+    often is not held equal by it. Each half of the rows is told by the averages of the other
+    half, step by step, so that chance shows no pattern. No outcome is read. Twenty steps, up to
+    fifty where each still holds eighty rows."""
+    cells = min(50, max(20, len(table) // 80))
     curve = np.column_stack([np.ones(len(side)), held_equal(table)])
     left = side - curve @ np.linalg.lstsq(curve, side, rcond=None)[0]
     half = np.random.default_rng(20260101).permutation(len(side)) % 2
-    best, found = 4.0, None  # so far out by chance once in some 30,000 columns
+    out = table.copy()
     for name in table.select_dtypes("number").columns:
-        cell = pd.qcut(table[name], cells, labels=False, duplicates="drop").to_numpy()
+        step = pd.qcut(table[name], cells, labels=False, duplicates="drop").to_numpy()
         told = np.zeros(len(side))
         for one in (0, 1):
-            other = pd.Series(left[half != one]).groupby(cell[half != one]).mean()
-            told[half == one] = pd.Series(cell[half == one]).map(other).fillna(0.0)
-        if not told.std() > 0:
-            continue
-        told = (told - told.mean()) / told.std()
-        clear = float(told @ left / np.sqrt((told**2) @ (left**2)))
-        if clear > best:
-            best, found = clear, told
-    return found
+            other = pd.Series(left[half != one]).groupby(step[half != one]).mean()
+            told[half == one] = pd.Series(step[half == one]).map(other).fillna(0.0)
+        spread = np.sqrt((told**2) @ (left**2))
+        if spread > 0 and told @ left > 4 * spread:  # by chance once in some 30,000 columns
+            out[f"{name}~step"] = pd.Series(step, index=table.index).astype(str)
+    return out
 
 
-def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None, steps=None,
-             amount=False):  # fmt: skip
+def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None, amount=False):
     """How often the interval of a method leaves out the truth where the truth is known. The
     labels are drawn again (whole units together when a unit is on one side only), so there is no
     difference; where the rows have an order, an outcome with the same values whose neighbours are
@@ -1178,10 +1221,9 @@ def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None, steps
     are as alike as the plan says (``icc``): shuffled rows are not. A description has no
     difference: its outcome is drawn again from its own values, and an interval misses when it
     leaves out the middle of all its estimates. ``held`` is one table, or many where blank cells
-    are drawn, one taken each time. ``steps``: what the side follows of a held column beyond its
-    curve (``in_steps``); an outcome made of it shows what the curve leaves in. For an amount, an
-    outcome whose rows keep how far each lies from the line, on a side drawn by a coin, shows a
-    spread that goes with the amount. None of it gives a result of the study."""
+    are drawn, one taken each time. For an amount, an outcome whose rows keep how far each lies
+    from the line, on a side drawn by a coin, shows a spread that goes with the amount. None of it
+    gives a result of the study."""
     from scipy import signal, stats
 
     rng = np.random.default_rng(20260101)
@@ -1232,9 +1274,6 @@ def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None, steps
     def own_spread():
         return far * rng.choice((-1.0, 1.0), len(far)), side
 
-    def pattern():
-        return dealt(values) + float(values.std()) * steps, side
-
     found = {}
     cases = {"no_difference": redrawn, **({"rows_alike": alike}
                                         if PLAN.get("ordered") or PLAN.get("neighbours") else {})}
@@ -1255,8 +1294,6 @@ def rehearse(ask, values, side, units, draws=200, seconds=15.0, held=None, steps
         # a row far out pulls the line to itself: its distance is read too short by that much
         far = (values - q @ (q.T @ values)) / np.sqrt(np.clip(1 - (q**2).sum(axis=1), 1e-3, 1))
         cases["own_spread"] = own_spread
-    if steps is not None and PLAN["kind"] != "binary":
-        cases["finer_pattern"] = pattern
     for name, make in cases.items():
         start, unsettled, halves, estimates = time.perf_counter(), 0, [], []
         no_error = 0  # it gave no standard error: that says nothing of what its interval misses
@@ -1557,6 +1594,115 @@ def bend(values, steps, covariates, units, draws=0, drawn=None):
             "curve_p": shape}  # fmt: skip
 
 
+#: most levels a declared subgroup is read in: with more it is an amount or a name
+LEVELS = 30
+#: blocks of units left out one at a time where units lie in several levels, at most; and the
+#: fewest for each difference between levels: with two or three, 6% to 10% of simulated studies
+#: with the same effect in every level found a difference. No level holds fewer than ``IN_ONE``:
+#: with two or three units in one of them, 12% to 20% did
+BLOCKS, FEWEST, IN_ONE = 50, 4, 6
+
+
+def one_block_out(keep, side, values, unit, levels, answer, seconds=600.0):
+    """The test that the levels share one answer where a unit has rows in several: the units are
+    left out, one or one block at a time, of every level at once, so what the levels share is in
+    the spread of their differences (the delete-a-group jackknife: Kott 2001; Hotelling's F).
+    ``levels``: each level's rows and its estimate. None: too few units, or one that would
+    hold the main number up (longer than ``seconds``)."""
+    from scipy import stats
+
+    unit = pd.factorize(unit)[0]
+    count, more = min(int(unit.max()) + 1, BLOCKS), len(levels) - 1
+    if count < FEWEST * more or min(len(np.unique(unit[a])) for a, _ in levels) < IN_ONE:
+        return None
+    block = np.random.default_rng(0).permutation(unit.max() + 1)[unit] % count
+    left, start = [], time.perf_counter()
+    for out in range(count):
+        row = []
+        for among, _ in levels:
+            some = among & (block != out)
+            rows = keep.copy()
+            rows[keep] = some
+            row.append(answer(rows, some)(values[some], None if side is None else side[some])[0])
+        left.append(row)
+        if (time.perf_counter() - start) / len(left) * count > seconds:
+            return None
+    off = np.array(left) - np.mean(left, axis=0)
+    step = np.eye(more + 1)[1:] - np.eye(more + 1)[:1]
+    spread = (count - 1) / count * step @ off.T @ off @ step.T
+    gap = step @ np.array([at for _, at in levels])
+    size = gap @ np.linalg.solve(spread, gap) * (count - more) / ((count - 1) * more)
+    return float(stats.f.sf(size, more, count - more)) if np.isfinite(size) else None
+
+
+def by_level(column, keep, side, values, units, answer, two, drawn=False):
+    """The main comparison in each level of a subgroup declared before any result, by the method
+    of the main number (``answer(rows, among)``), and the test that it is the same in them all:
+    Welch's heterogeneous F on the levels' estimates and standard errors (for two levels, the t
+    test of their difference). A difference between levels is read from that test and never from
+    one level being clear and another not (Wang et al. 2007). Where a unit lies in two levels the
+    test is ``one_block_out``; not with blank cells ``drawn``, for each block left out would draw
+    them again, and that chance is counted once for every block."""
+    from scipy import stats
+
+    cells = TABLE[column][keep]
+    names = [*pd.unique(cells.dropna())]
+    found = {"column": column, "levels": [], "p": None, "why": None}
+    if blank := int(cells.isna().sum()):
+        found["blank"] = blank
+    if len(names) > LEVELS:
+        return found | {"why": f"{column} takes {len(names)} values: it has no few levels to read"}
+    with contextlib.suppress(TypeError):  # values of two kinds have no order
+        names = sorted(names)
+    alpha, read, rows_of = float(PLAN.get("alpha") or 0.05), [], []
+    for name in names:
+        among = (cells == name).to_numpy()
+        rows = keep.copy()
+        rows[keep] = among
+        said = f"{name:.15g}" if isinstance(name, float) else str(name)
+        level = {"level": said, "n": int(among.sum())}
+        found["levels"].append(level)
+        by = None if side is None else side[among]
+        held = (by == 1, by == 0) if two else (among[among],)
+        if min(int(g.sum()) for g in held) < 2 or np.ptp(values[among]) == 0:
+            level["why"] = "too few rows, or one value of the outcome, in a group"
+            continue
+        try:
+            at, se, df, *done = answer(rows, among)(values[among], by)
+        except Exception:  # noqa: BLE001 - one level without an answer leaves the others
+            at, se, df, done = float("nan"), 0.0, 1.0, []
+        middle = done[0].get("middle", at) if done else at
+        if not (np.isfinite([at, se, df]).all() and se > 0 and df > 0):
+            level["why"] = "the rows of this level do not settle the method"
+            continue
+        half = float(stats.t.ppf(1 - alpha / 2, df)) * se
+        level |= {"estimate": float(at), "low": float(middle - half), "high": float(middle + half)}
+        read.append((middle, se, df))
+        rows_of.append((among, at))
+    if len(read) < 2:
+        return found | {"why": "fewer than two levels have an estimate"}
+    places = pd.factorize(cells)[0]
+    for code in (units or {}).values():
+        if (pd.Series(places[places >= 0]).groupby(code[places >= 0]).nunique() > 1).any():
+            p = None
+            if len(units) == 1 and not drawn:
+                with contextlib.suppress(Exception):  # no answer without one of the units
+                    p = one_block_out(keep, side, values, code, rows_of, answer)
+            return found | ({"p": p} if p is not None else {
+                "why": "a unit has rows in more than one level, and a difference between levels "
+                       "that share units is not tested "
+                       + ("where blank cells are drawn" if drawn else
+                          f"with fewer than {IN_ONE} units in a level, with units that cross, or "
+                          "with a method too slow to run again without each")
+            })  # fmt: skip
+    at, se, df = np.array(read).T
+    weight, k = 1 / se**2, len(read)
+    apart = (weight * (at - (weight * at).sum() / weight.sum()) ** 2).sum() / (k - 1)
+    loose = ((1 - weight / weight.sum()) ** 2 / df).sum()
+    size = apart / (1 + 2 * (k - 2) / (k**2 - 1) * loose)
+    return found | {"p": float(stats.f.sf(size, k - 1, (k**2 - 1) / (3 * loose)))}
+
+
 def platform_method(y, out):
     """The estimate of a registered method, its standard error over the independent units, and
     the degrees of freedom of its interval. What was computed is said in ``method``, so a reader
@@ -1603,6 +1749,8 @@ def platform_method(y, out):
             if not blanks:
                 covariates = filled(covariates)
                 held = [in_lines(covariates)]
+                if PLAN.get("in_steps"):
+                    covariates = in_steps(covariates, side)
     elif PLAN["question_type"] == "describe":
         keep = ~np.isnan(y) & weighed
         values = y[keep]
@@ -1666,7 +1814,6 @@ def platform_method(y, out):
         return rehearse(
             ask, values[few], None if by is None else by[few], main_of(among), seconds=seconds,
             held=None if by is None else tables, amount=bool(exposure) and by is not None,
-            steps=in_steps(covariates[few], by[few]) if held and by is not None else None,
         ) | {"rows": int(few.sum())}  # fmt: skip
 
     counted = min(facts[k] for k in ("n", "n_a", "n_b") if k in facts)
@@ -1715,6 +1862,15 @@ def platform_method(y, out):
                 values, steps[keep], covariates, of_rows(units, keep), draws if blanks else 0,
                 drawn_of(drawn, keep),
             )  # fmt: skip
+    if PLAN.get("subgroups") and side is not None and np.isfinite(se) and PLAN["mode"] != "dry":
+        facts["subgroups"] = [
+            by_level(
+                c, keep, given if written else side, values, units,
+                lambda rows, among: answers(written, rows, among, of_rows(units, rows)),
+                not exposure, bool(blanks),
+            )
+            for c in PLAN["subgroups"]
+        ]  # fmt: skip
     # what Execution runs too; it rehearses nothing
     out["method_seconds"] = round(time.perf_counter() - tick, 4)
     # a way rehearsed before on the same rows and the same plan gives the same again
@@ -1730,6 +1886,9 @@ def platform_method(y, out):
         "35th, 65th and 95th percentiles"
     ) + "; a level each for a category"
     curves += f"; {', '.join(times)} as days" if times else ""
+    read = () if covariates is None else covariates
+    if narrow := [c.removesuffix("~step") for c in read if c.endswith("~step")]:
+        curves += f"; {', '.join(narrow)} also in narrow steps of as many rows each"
     if repeats := done.get("repeats"):
         curves += f"; {repeats} of these left out, as the others already tell them"
     fell_back = (
@@ -1769,6 +1928,19 @@ def platform_method(y, out):
     np.save("estimate.npy", np.array([estimate, middle - half, middle + half]))
 
 
+def levels_to_read():
+    """The levels the scorer reads a comparison of two models in, beside the main number: each
+    subgroup the plan declares, and the rows a model learned to fill cells for against the full
+    ones, where both are there."""
+    found = {c: TABLE[c].astype(object).where(TABLE[c].notna(), None).map(
+        lambda v: None if v is None else f"{v:.15g}" if isinstance(v, float) else str(v)
+    ) for c in PLAN.get("subgroups") or []}  # fmt: skip
+    blank = TABLE[PLAN["features"]].isna().any(axis=1) if PLAN.get("features") else None
+    if blank is not None and "blank cells" not in found and blank.any() and not blank.all():
+        found["blank cells"] = blank.map({True: "a value blank", False: "every value present"})
+    return pd.DataFrame(found)
+
+
 def main():
     out = {"rows": int(len(TABLE)), "configs": []}
     y = outcome_values()
@@ -1785,6 +1957,8 @@ def main():
     if PLAN["returns"] == "platform_method":
         platform_method(y, out)
     else:
+        if PLAN.get("paired") and len(levels := levels_to_read()):
+            levels.to_parquet("levels.parquet")  # by position, as the truth is
         frame = features()
         if PLAN["question_type"] == "forecast":
             missing = frame["lag_1"].isna().to_numpy()

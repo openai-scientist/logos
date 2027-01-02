@@ -48,7 +48,20 @@ The main number. Quantify trade-offs on this study's data with design_compute an
 refs. Record in `assignment` how the units came to be in their group, whether it was drawn, and \
 for each row or for whole blocks: it decides which doubts hold. Where somebody chose the group, \
 they leaned on how the case looked then: the main comparison itself holds equal the columns that \
-say it (`variables`), not only a check beside it. Tell the person which it does not, and why. """
+say it (`variables`), not only a check beside it. Tell the person which it does not, and why. \
+Where chance set the group, nothing has to be held equal, but one or two columns set before the \
+draw that go strongly with the outcome make the range narrower: measure on the open rows how much \
+of the outcome they explain, both groups together, and the width with and without them, and hold \
+them when it is clearly narrower. Choose by that alone, never by the difference it gives; never \
+one that may have come after the draw; few rows or units bear few columns. \
+Read the plan against what earlier studies found (`known` of design_inputs): a cause they name \
+that a column here holds is held equal or answered with why not, one no column holds is a doubt \
+of the plan. Put a size they give in the outcome's own unit (a percentage times the mean of the \
+comparison group) in `prior_evidence`, unless the question \
+handed it on in that unit already. It is never exact across settings: `note` says how it was \
+worked out, what differs there, and, when the open rows show one far from it, how far and what \
+could explain that. A rough size with its note stays in the plan; it is not taken out for being \
+rough. """
     + HELD_EQUAL
     + """ \
 The rule the result is read by is made of two things of the approved hypothesis together: its \

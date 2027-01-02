@@ -614,9 +614,7 @@ async def seal_opened(db: AsyncSession, project_id: UUID, seal_id: str | None) -
     return seal_id is not None and await rows_opened(db, project_id, seal_id) is not None
 
 
-async def opened_for(
-    db: AsyncSession, project_id: UUID, data: DataFacts, design_id: str
-) -> bool:
+async def opened_for(db: AsyncSession, project_id: UUID, data: DataFacts, design_id: str) -> bool:
     """Whether the sealed rows were first opened by the Execution run of this very design: they
     were unseen when its own test read them, so its result stays a confirmation."""
     if data.sealed is None or data.sealed.id is None:

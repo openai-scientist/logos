@@ -184,7 +184,7 @@ def readings(
                     when=when_text,
                     conclusion=f"The difference is {way if name == 'fits' else back} {limit}",
                     hypothesis=fits[f"one_side_{name}"],  # type: ignore[arg-type]
-                    say=("As a lead only: " if lead else "")
+                    say=("In these rows: " if lead else "")
                     + f"The difference of {compared} against {reference} is "
                     f"{way if name == 'fits' else back} {limit}.",
                 )
@@ -199,7 +199,7 @@ def readings(
             words = words.replace(*(sides[::-1] if c.startswith("worse") else sides))
         sentence = words.format(compared=compared, reference=reference)
         if lead and c not in ("screen_only",):
-            sentence = f"As a lead only: {sentence}"
+            sentence = f"In these rows: {sentence}"
         comparison = rule.template.startswith("comparison")
         found.append(
             Reading(
@@ -232,8 +232,7 @@ def readings(
         elif diagnosis.method == "twin_folds":
             add("not_estimated", "The interval crosses zero")
         elif diagnosis.power_at_sesoi is not None:
-            power = f"{diagnosis.power_at_sesoi:.0%}"
-            add("power_at_size", "The interval crosses zero", power=power)
+            add("power_at_size", "The interval crosses zero", power=diagnosis.power_words)
     kept = [f for f in forks if f.kept]
     if kept and comparison:
         add("checks", "The main result and the other analyses disagree", n=len(kept))

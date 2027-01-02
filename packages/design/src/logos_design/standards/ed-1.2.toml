@@ -6,7 +6,7 @@
 # Values marked "provisional" wait for the project owner.
 
 id = "ed-1.2"
-title = "Design standard v1.2"
+title = "Platform defaults v1.2"
 
 [defaults]
 folds = 5
@@ -72,6 +72,29 @@ proportion = true
 mean = true
 stability = true
 
+# How a metric is named in prose; a metric with no name here is its key in words.
+[metrics.names]
+average_precision = "average precision"
+roc_auc = "ROC AUC"
+brier = "Brier score"
+log_loss = "log loss"
+mae = "mean absolute error"
+rmse = "root mean squared error"
+r2 = "R²"
+risk_difference = "risk difference"
+mean_difference = "mean difference"
+proportion = "proportion"
+mean = "mean"
+stability = "cluster stability"
+silhouette = "silhouette"
+calibration_slope = "calibration slope"
+calibration_intercept = "calibration intercept"
+
+# The best value of a metric with no better side.
+[metrics.best_at]
+calibration_slope = 1.0
+calibration_intercept = 0.0
+
 [metrics.why]
 average_precision = "Scores how well the positive cases are ranked first; fits a rare positive class. Tied scores are read in every order they could come in, on average, so a model that ranks at random and a constant one expect the same."
 roc_auc = "Reads both classes alike; can look good when positives are rare."
@@ -84,7 +107,7 @@ risk_difference = "The difference in the share of cases between the two groups, 
 mean_difference = "The difference in the average outcome between the two groups, in the outcome's unit."
 proportion = "The share of the population with the outcome."
 mean = "The average of the outcome in the population."
-stability = "How often each cluster comes back when the rows are resampled."
+stability = "How alike the clusters of two resamples of the rows are (adjusted Rand index: 1 the same, 0 no more than by chance)."
 
 # --- models ------------------------------------------------------------------------------------
 
@@ -108,29 +131,36 @@ registered = "A method of the registered library, checked against R."
 [arms."imbalance:none"]
 factor = "imbalance"
 label = "No handling"
+in_treatment = "without class weights or resampling"
 [arms."imbalance:class_weight"]
 factor = "imbalance"
 label = "Class weight"
+in_treatment = "with balanced class weights"
 needs = "binary"
 learns = true
 [arms."imbalance:smote"]
 factor = "imbalance"
 label = "SMOTE (inside folds)"
+in_treatment = "with SMOTE inside the training folds"
 needs = "binary"
 learns = true
 [arms."scaling:none"]
 factor = "scaling"
 label = "No scaling"
+in_treatment = "without scaling"
 [arms."scaling:standard"]
 factor = "scaling"
 label = "Standard scaling (inside folds)"
+in_treatment = "with standard scaling inside the folds"
 learns = true
 [arms."tuning:defaults"]
 factor = "tuning"
 label = "Library defaults"
+in_treatment = "with library defaults"
 [arms."tuning:search"]
 factor = "tuning"
 label = "Tuned (inner search)"
+in_treatment = "tuned by an inner search"
 learns = true
 [arms."model:logistic_regression"]
 factor = "model"
@@ -165,7 +195,7 @@ rolling_origin_grouped_file_order = "As in the file's order, keeping each unit w
 none_blind = "The question is about the data at hand, not about new rows: use all rows, with the main relation hidden until the plan is locked."
 none = "The question is about the data at hand, not about new rows: use all rows."
 sealed_part = "The confirmation runs once on the sealed rows, after the plan is locked."
-bootstrap_stability = "Resample the rows and count how often each cluster comes back."
+bootstrap_stability = "Cluster two resamples of the rows, many times, and read how alike the two clusterings are."
 exploration_part = "Only the exploration rows are read; the sealed rows stay for a later confirmation."
 
 [schemes.locked]
@@ -195,6 +225,21 @@ ablation = ["other_seeds", "bayesian_correlated_t"]
 
 # At confirmation the development seeds are replaced by seeds never used before.
 confirmation_replaces = { other_seeds = "unseen_seeds_recheck" }
+
+# How a report names each check as the method of a result ("the difference under {method}").
+[sensitivity.as_method]
+unseen_seeds_recheck = "a rerun with seeds never used during development"
+unweighted = "the same estimate without weights"
+missing_handling_alternatives = "other reasonable ways to treat missing values"
+with_unclear_variables = "the variables marked unclear added to the adjustment"
+robust_standard_errors = "intervals that do not rely on equal spread"
+no_tuning = "library defaults, without tuning"
+other_seeds = "other random seeds for the splits and the models"
+bayesian_correlated_t = "the Bayesian correlated t-test (Benavoli et al. 2017) on the same folds"
+other_scaling = "another way to put the variables on one scale"
+other_algorithm = "another clustering algorithm"
+other_origins = "another number of time origins"
+other_window = "another length of the training window"
 
 [sensitivity.why]
 unseen_seeds_recheck = "The confirmation is run again with seeds never used during development; the conclusion must hold on them."
@@ -311,8 +356,8 @@ method = "Statistical analysis plan items (Gamble et al. 2017); Nadeau & Bengio 
 output = "Every configuration that will run, the test, the correction for several comparisons, and what code does when an analysis cannot run"
 know = "Everything that will run is listed before anything runs, so nobody tries until it looks good. A comparison of methods always has a simple baseline. What happens when a model fails or a fold has one class is decided now, not after the result."
 enter = ["For a comparison of methods: the arms", "For an ablation: the components"]
-where = ["Your question", "The standard's menu"]
-unsure = "Keep the standard's list."
+where = ["Your question", "The platform's menu"]
+unsure = "Keep the platform's list."
 guess = "How many runs will this list make?"
 
 [steps.rule]
@@ -373,7 +418,7 @@ action = "The configuration stops at its first failure and is reported as failed
 
 [if_then.one_class]
 signal = "A fold would hold one class of a binary outcome"
-action = "Binary outcomes are split stratified, so each fold keeps both classes; a fold that still cannot be fitted fails like any other fit (the rule above)."
+action = "Folds drawn at random are stratified, so each keeps both classes. A fold cut by time or by unit can still hold one: a metric that needs both is then missing on it (the rule on metrics), and a fit that needs both fails like any other fit."
 
 [if_then.metric_undefined]
 signal = "The primary metric cannot be computed on a fold"
@@ -467,7 +512,7 @@ not_stable = "The clusters are not stable; they are not described as groups."
 screen_only = "The relation is a hypothesis for a later confirmation; nothing is supported here."
 
 [readings.extra]
-exploration = "These rows were looked at or will be: any result is a lead to test on rows nobody looked at, never support."
+exploration = "These rows were looked at or will be: any result answers for these rows and is not confirmed until it is tested on rows nobody looked at."
 not_estimated = "Power was not estimated: an inconclusive result is read as 'not detected with these data', never as 'no difference'."
 power_at_size = "Power at the smallest difference is {power}: an inconclusive result is read as 'not detected with these data', never as 'no difference'."
 power_pending = "Power is known after the dry run: until then an inconclusive result may not be read as 'no difference'."
@@ -479,7 +524,7 @@ population = "The result describes the population as its rows came into the data
 e_value = "Apart from the reading above, and only as a hypothetical causal sensitivity analysis: the E-value of the estimate and of the interval bound nearer the null, from the two observed group risks, says how strong an unmeasured confounder would have to be to explain the difference away if it were read as an effect."
 sample_size = "The models learn from {n} rows, and published advice (Riley et al.) asks for {required}. The fewer there are, the more a difference between configurations can come from noise the models learned."
 subgroups = "Subgroup results are secondary: they never change the main conclusion, and a subgroup not declared here is only exploratory."
-family_holm = "With {k} primary hypotheses the family shares {base}: each condition above is judged by its Holm-adjusted test against {base}, not by the 95% interval alone, so the strongest claim is held to {alpha} and the chance of any false claim stays at {base}."
+family_holm = "With {k} primary hypotheses the family shares {base}: each condition above is judged by its Holm-adjusted test against {base}, not by the 95% interval alone, so the strongest claim is held to {alpha} and the chance of any false claim stays at {base} for each kind of claim (a difference, one beyond the margin, one within it)."
 family_all = "The study's main claim needs every one of the {k} primary hypotheses to fit its prediction (an intersection-union test: each at {base})."
 family_separate = "Each of the {k} primary hypotheses answers its own question at {base}; no claim is made from the family as a whole."
 
@@ -503,7 +548,7 @@ multiple_imputation = "Only {complete} of the rows have every column held equal,
 blank_group = "A row whose group column is blank is in neither group: it is left out and counted. To compare the blank rows as a group, write its filter as `is_missing`."
 blank_amount = "A row whose amount is blank is left out and counted."
 impute_in_fold = "Missing values are filled inside each training fold (median for numbers, most frequent level for categories) and the same fill is applied to its test fold, so nothing of a test fold is learned."
-sens_complete_case = "The models are run again on the rows with every value present."
+sens_blank_rows = "On the sealed rows the two models are also compared apart on the rows with every value present and on those with a blank cell, with one test that the difference is the same (a gain in RMSE or average precision also follows how spread out or how common the outcome is in those rows). The main number stays the one on every row."
 sens_drawn = "The comparison is run again on every row, the blank cells drawn {draws} times (multiple imputation)."
 sens_complete_rows = "The comparison is run again on the rows with every value present."
 sens_imputation = "The analysis is run again with the missing values filled (other ways of handling missing values)."
@@ -557,7 +602,9 @@ multiplicity = "holm"
 none = "No subgroup analysis is planned; a subgroup looked at after the result is only exploratory."
 some = "{k} subgroup(s) declared before any result; each is a secondary analysis, Holm across them, never the main conclusion."
 test_groups = "The interaction of the comparison with the subgroup, in the registered method"
-test_predictive = "The primary metric in each level of the subgroup, with its interval"
+test_predictive = "The difference of the two models in each level of the subgroup, on the sealed rows, and one test that it is the same in them all (Cochran's Q). In an error such as RMSE, or in average precision, a gain also follows how spread out or how common the outcome is in a level, so a difference between levels need not mean the models work differently there"
+test_many = "Not read: the column takes {n} values, and a subgroup is read in {most} at most"
+test_no_sealed = "Not read: two models are compared in the levels of a subgroup on rows kept aside alone, and this plan keeps none"
 ok_declared = "Declared before any result"
 ok_reason = "A reason is given"
 ok_direction = "A direction is predicted"
@@ -616,7 +663,7 @@ executed_as = "The platform's harness: the difference of the two means, checked 
 name = "Cross-validated comparison of configurations"
 model = "Each configuration fitted on the training folds only, every step that learns inside the fold"
 contrast = "The primary metric on each test fold; the mean difference of each configuration to the baseline"
-interval = "95% interval from the corrected resampled t-test, which allows for overlapping training sets, read with the degrees of freedom of one repeat (the repeats split the same rows again)"
+interval = "95% interval from the corrected resampled t-test, which allows for overlapping training sets, read with the degrees of freedom of one repeat (the repeats split the same rows again); rows in time order keep this correction, which there makes the interval wider than it need be (about twice), as the plain one is too narrow when the series comes in bursts"
 source = "Nadeau & Bengio 2003; Bouckaert 2003"
 executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
 
@@ -624,7 +671,7 @@ executed_as = "The run function in the sandbox and the platform's scorer, checke
 name = "One comparison on the sealed rows"
 model = "Each configuration fitted once on every development row, every step that learns fitted there"
 contrast = "The primary metric of each configuration on the sealed rows, and its difference to the one it is compared with: one number, not a mean over folds"
-interval = "95% percentile interval of the paired difference over bootstrap draws of the sealed rows (whole units when rows repeat them); in average precision each side is at least as wide as the spread of a random ranking's score on the same outcomes, since a draw of the rows never puts a positive at the top when none was there; it does not cover the variation of fitting again on other rows"
+interval = "95% percentile interval of the paired difference over bootstrap draws of the sealed rows (whole units when rows repeat them), each draw moved away from the estimate by the factor of the t distribution for that many rows or units, as a percentile interval is too narrow on few (Hesterberg 2015); where the rows repeat units, in every metric but ROC AUC, each side is at least as wide as the t interval that leaves one unit out at a time, as the draws are too narrow when a few units err far more than the rest (where they err ten times as much, it can still miss twice as often as it says); in average precision each side is at least as wide as the spread of a random ranking's score on the same outcomes, since a draw of the rows never puts a positive at the top when none was there; it does not cover the variation of fitting again on other rows"
 source = "Efron & Tibshirani 1993"
 executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
 
@@ -668,7 +715,7 @@ separate = "Read beside the other {others} as its own question, for the reason g
 comparisons = "The {n} comparisons of this design share {base:g} by {method}: Execution compares each test behind this rule (beyond zero, beyond the margin, within it) by its adjusted p-value with {base:g}, and each comparison gets its own conclusion; no average of them is tested. The 95% interval is shown before the adjustment, so a conclusion can be weaker than the interval alone suggests, never stronger."
 
 [family.combine]
-holm = "The primary hypotheses are read as one family and each one that holds is named: Holm across them keeps the chance of any false claim in the family at the level asked (a disjunction claim: Rubin 2021; EMA 2017 on multiplicity)."
+holm = "The primary hypotheses are read as one family and each one that holds is named: Holm across them keeps the chance of any false claim of each kind (a difference, one beyond the margin, one within it) at the level asked (a disjunction claim: Rubin 2021; EMA 2017 on multiplicity)."
 all = "The study's claim needs every primary hypothesis: an intersection-union test, each at the full level, no correction needed (Berger 1982)."
 separate = "Each hypothesis is a separate question with its own claim; no correction across them (Rubin 2021). Needs a reason."
 
@@ -810,8 +857,8 @@ continuous = ["residuals"]
 "analysis.multiplicity" = ["holm", "benjamini_hochberg", "bonferroni"]
 
 [deviations.why]
-range = "Outside the range the field accepts for this setting."
-value = "Not one of the values the standard accepts for this setting."
+range = "Outside the range the platform runs for this setting."
+value = "Not one of the values the platform runs for this setting."
 multiplicity = "With more than one comparison at confirmation, a correction is required."
 screening = "Screening configurations on a subset chooses on the data: it is for exploration only, and every configuration screened out still counts."
 

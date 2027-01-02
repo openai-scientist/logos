@@ -154,6 +154,7 @@ def columns(protocol: Protocol) -> list[str]:
     found += protocol.validation.time_by + protocol.validation.group_by
     found += protocol.decisions.exposed
     found += protocol.adjust_for
+    found += [g.column for g in protocol.subgroups.subgroups] if protocol.subgroups else []
     if protocol.question_type in survey.METHODS:
         found += survey.columns(protocol.data)
     for written in own.estimators(protocol.decisions):
@@ -206,6 +207,11 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "group_by": list(v.group_by),
         **({"group_together": True} if v.group_together else {}),
         **({"own_methods": sorted(own.names(protocol))} if own.names(protocol) else {}),
+        **(
+            {"own_metric": {"name": mine.id, "code": mine.code, "lower": mine.lower_is_better}}
+            if (mine := own.metrics(protocol.decisions).get(protocol.analysis.primary_metric or ""))
+            else {}
+        ),
         "scheme": v.scheme,
         "folds": v.folds,
         "repeats": v.repeats,
@@ -229,6 +235,11 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
             else {}
         ),
         "adjust_for": list(protocol.adjust_for),
+        **(
+            {"subgroups": [g.column for g in protocol.subgroups.subgroups]}
+            if protocol.subgroups and protocol.subgroups.subgroups
+            else {}
+        ),
         **blanks(protocol),
         "alpha": s.alpha,
         # the size at which the methods written for the study are rehearsed
@@ -499,7 +510,7 @@ def leakage(
     if not splits:
         add("L1.1", "fail", "No split was made: the run did not reach the models.")
     elif all(s["test"] > 0 and s["overlap"] == 0 for s in splits):
-        add("L1.1", "pass", f"{splits[0]['test']} scoring rows, none of them trained on.")
+        add("L1.1", "pass", f"{splits[0]['test']:,} scoring rows, none of them trained on.")
     else:
         add("L1.1", "fail", "A scoring row was also a training row.")
 
@@ -525,7 +536,8 @@ def leakage(
         add(
             "L1.4",
             "warn",
-            f"{copies} scoring rows have the same values as a training row. If they are the "
+            f"{copies:,} of the {sum(s['test'] for s in splits):,} scoring rows have the same "
+            "values as a training row. If they are the "
             "same unit measured again, ask the data stage for a unit column so the split keeps "
             "a unit whole; otherwise state it as a limit.",
         )
@@ -556,11 +568,22 @@ def leakage(
             f"The data handoff does not say for sure when these are known: {', '.join(open_)}.",
         )
     else:
+        # a column whose timing is open may be used on the assumption that it is known before the
+        # outcome (``fill``): the check says how many, never that none is open
+        unsettled = [
+            c
+            for c in protocol.features
+            if (found := protocol.data.column(c)) is not None and found.timing_open
+        ]
         add(
             "L2",
             "pass",
-            "No forbidden column, no column measured after the outcome, no open timing question "
-            "among the variables (from the data handoff).",
+            "No forbidden column and no column measured after the outcome among the variables "
+            f"(from the data handoff). {len(unsettled):,} of them used on the assumption that "
+            "they are known before the outcome, which the data stage did not confirm."
+            if unsettled
+            else "No forbidden column, no column measured after the outcome, no open timing "
+            "question among the variables (from the data handoff).",
         )
     if protocol.validation.time_by:
         ordered = [s.get("train_before_test") for s in splits]
@@ -623,9 +646,13 @@ def report(
     attempt: int,
     standard: Standard | None = None,
     failure: str | None = None,
+    twin: bool = True,
 ) -> DryRun:
     """The dry run the design keeps, from what the sandbox wrote (or the reason it wrote
-    nothing)."""
+    nothing). ``twin``: the scores are of the twin, the outcome shuffled (the dry run); a run
+    on the real outcome (Execution's) is not held to chance, so declared methods are not
+    compared with it there (I16: a prior-corrected model that predicted income was read as a
+    leak on the development rows, and the seal could not open)."""
     s = standard or standard_of(protocol)
     run_sha = sha256(run_source)
     base = {
@@ -735,6 +762,15 @@ def report(
         _told("SHUFFLED_OUTCOME_SCORES", field, message)
         for field, message in own.twin_notes(protocol, scores)
     ]
+    if wrong := (scores or {}).get("own_metric"):
+        problems.append(
+            Problem(
+                code="OWN_METHOD_INVALID",
+                field="own_methods",
+                message=f"The metric {protocol.analysis.primary_metric} does not score yet: "
+                f"{wrong}.",
+            )
+        )
     hashes = (scores or {}).get("hashes", {})
     verified = all(hashes.get(name) == sha256(body) for name, body in sent.items())
     if scores is not None and not verified:
@@ -892,8 +928,6 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
             ("rows_alike", "no difference and neighbouring rows made alike"),
             ("groups_differ", "no difference, and groups unlike on the columns held equal"),
             ("own_spread", "no relation, and a spread that goes with the amount as in these rows"),
-            ("finer_pattern", "no difference, and an outcome that goes up and down with a column "
-             "held equal as the groups do"),
         ):
             share = (found.get(key) or {}).get("missed")
             if lacking := (found.get(key) or {}).get("no_error"):
@@ -912,11 +946,7 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
                     f"{'left out the answer' if key == 'drawn_again' else 'still found one'} in "
                     f"{share:.0%} of the rehearsals "
                     f"({100 * found[key].get('meant', ALPHA):g}% is meant). "
-                    + ("The groups follow that column more finely than a curve can hold equal: "
-                       "compare rows alike on it in narrow steps (design_own_method), or say that "
-                       "the number may still carry what the column does."
-                       if key == "finer_pattern" else
-                       "It does not hold those columns equal as the plan says: use them in it."
+                    + ("It does not hold those columns equal as the plan says: use them in it."
                        if key == "groups_differ" and who != "platform" else
                        "Widen its standard error, or declare an estimator (design_own_method) "
                        "that fits how these rows depend on each other. A cell that holds one row "

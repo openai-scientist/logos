@@ -15,7 +15,8 @@ from logos_design.reviewed import NOT_READ, main_part
 
 #: what a person tells: it is read as it is, and need not change the plan
 _TOLD = (
-    "assignment", "forecast", "missing_mechanism", "missing_reason", "own_method_confirmations"
+    "assignment", "drawn_share", "forecast", "missing_mechanism", "missing_reason",
+    "own_method_confirmations",
 )  # fmt: skip
 
 
