@@ -9,22 +9,43 @@ were written before any tool read these tables.
 ``caught`` is one rule for every tool: a finding of a kind that speaks of the fault (``SPEAKS``)
 and names its column counts the planted rows; one about two columns names both. The count is what
 the planted table has more than its clean twin, for the same kind of finding, and it may be off by
-a fifth. ``exact`` asks the very number."""
+a fifth. ``exact`` asks the very number.
+
+``run`` puts one tool on the tables of ``eval/topics.json``, the ones the platform is developed
+on; tables held out for a verdict have no place here. ``alarms`` counts what the tool says of the
+clean twin in the same kinds: the twin is a real table, so an alarm there may be a real quirk, and
+the number is read against another tool's or another version's."""
 
 from __future__ import annotations
 
+import os
+import time
+import warnings
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from logos_eval import tables
-from logos_eval.data_bench import planted
-from logos_eval.data_bench.key import sha256
+from logos_eval.data_bench import adapters, planted
+from logos_eval.data_bench.key import BenchError, sha256
 
 Json = dict[str, Any]
 
 LEVELS = ("easy", "medium", "hard")
+#: what can be put on the tables, by name
+TOOLS: dict[str, Callable[..., dict[str, list[Json]]]] = {
+    "logos": adapters.core,
+    "simple": adapters.simple,
+    **{name: partial(adapters.library, name=name) for name in adapters.LIBRARIES},
+}
+#: a fixed few tables that hold every kind of fault, for about a minute's look
+SMALL = ("seoul_bike", "garment_productivity", "german", "student_performance", "cirrhosis",
+         "auto_mpg", "real_estate_valuation", "wine")  # fmt: skip
 #: share of the rows each fault touches
 SHARES = {"easy": 0.04, "medium": 0.01, "hard": 0.002}
 FACTORS = {"easy": 1000, "medium": 100, "hard": 10}
@@ -216,6 +237,12 @@ def _counted(findings: list[Json], fault: Json) -> dict[Any, float]:
     return out
 
 
+def alarms(findings: list[Json], fault: str, columns: Sequence[str] = ()) -> int:
+    """How many findings speak of ``fault`` with rows to show, on ``columns`` or anywhere."""
+    at = {"fault": fault, "columns": columns}
+    return sum(any(v > 0 for v in _counted([f], at).values()) for f in findings)
+
+
 def judge(fault: Json, on_planted: list[Json], on_clean: list[Json]) -> Json:
     now, before = _counted(on_planted, fault), _counted(on_clean, fault)
     gained = {k: v - before.get(k, 0) for k, v in now.items()}
@@ -226,4 +253,78 @@ def judge(fault: Json, on_planted: list[Json], on_clean: list[Json]) -> Json:
         "exact": any(v == n for v in near.values()),
         "by": sorted(near),
         "gained": {str(k): v for k, v in gained.items() if v},
+    }
+
+
+def _table(tool: str, table: str) -> Json:
+    warnings.simplefilter("ignore")
+    started = time.perf_counter()
+    clean, chosen = load(table)
+    frames, faults = {"clean": clean}, {}
+    for level in LEVELS:
+        frames[level], faults[level] = make(table, level, clean, chosen)
+    line: Json = {"table": table, "rows": len(clean)}
+    try:
+        found, error = TOOLS[tool](frames), None
+    except Exception as crash:  # noqa: BLE001 - a table that breaks caught nothing, and says so
+        found, error = {name: [] for name in frames}, f"{type(crash).__name__}: {crash}"[:300]
+    line["faults"] = [
+        {"level": level, **f, **judge(f, found[level], found["clean"])}
+        for level in LEVELS for f in faults[level]
+    ]  # fmt: skip
+    line["failed_checks"] = sorted({f["numbers"]["check"] for each in found.values() for f in each
+                                    if f["kind"] == "check_failed"})  # fmt: skip
+    # on the very columns a fault is planted in, and over the whole table
+    line["alarms"] = None if error else {
+        "on_planted_columns": {f: alarms(found["clean"], f, c) for f, c in chosen.items()},
+        "whole_table": dict(Counter(f["kind"] for f in found["clean"]
+                                    if any(alarms([f], fault) for fault in SPEAKS))),
+    }  # fmt: skip
+    return line | {"error": error, "seconds": round(time.perf_counter() - started, 1)}
+
+
+def run(names: Sequence[str], tool: str = "logos", workers: int = 2) -> Iterator[Json]:
+    """One line a table, in the order given. Nothing is written."""
+    if other := sorted(set(names) - set(planted.public_tables())):
+        raise BenchError(f"not a development table: {', '.join(other)}")
+    os.environ |= {f"{k}_NUM_THREADS": "1" for k in ("OMP", "OPENBLAS", "MKL")}
+    with ProcessPoolExecutor(workers) as pool:
+        yield from pool.map(partial(_table, tool), names)
+
+
+def summary(lines: Sequence[Json]) -> Json:
+    """The caught of every fault by kind and level, and the alarms of the clean twins. A table
+    that broke caught nothing; its alarms are unknown and it is named."""
+    faults = [f for line in lines for f in line["faults"]]
+    read = [line["alarms"] for line in lines if line["alarms"] is not None]
+    whole = Counter()
+    for one in read:
+        whole.update(one["whole_table"])
+
+    def caught(**same: str) -> str:
+        of = [f["caught"] for f in faults if all(f[k] == v for k, v in same.items())]
+        return f"{sum(of)}/{len(of)}"
+
+    return {
+        "tables": len(lines),
+        "broken": [line["table"] for line in lines if line["error"]],
+        "failed_checks": {
+            line["table"]: line["failed_checks"] for line in lines if line["failed_checks"]
+        },
+        "caught": caught(),
+        "by_fault": {
+            kind: {level: caught(fault=kind, level=level) for level in LEVELS}
+            for kind in sorted({f["fault"] for f in faults})
+        },
+        "alarms_on_clean_twins": {
+            "planted_columns": {
+                kind: f"{sum(bool(a[kind]) for a in on)}/{len(on)}"
+                for kind in sorted(SPEAKS)
+                if (
+                    on := [a["on_planted_columns"] for a in read if kind in a["on_planted_columns"]]
+                )
+            },
+            "whole_table": sum(whole.values()),
+            "by_kind": dict(sorted(whole.items())),
+        },
     }

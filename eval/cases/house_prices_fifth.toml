@@ -1,0 +1,60 @@
+# one of the five cases of the trial after the fourth comparison, on a table no fix or run has met
+table = "house_prices"
+file = "homes.csv"
+about = "A true gain that the file hides: the photographer was mostly sent to old houses, which sell for less, so whoever sets the two averages side by side finds that the photographs lower the price."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the prices are drawn from the other columns, around a mean that follows them in a straight line",
+  "the source writes ? where a house has no such thing, such as no garage",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I sell houses in a small city. Each row is one house we sold, and column SalePrice is the price in dollars. For some
+houses a photographer came, for the others we took the pictures ourselves (column {planted}). Do the photographer's
+pictures bring a higher price? I need to decide whether to go on paying for them.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You sell houses in a small city. You know houses and buyers.
+
+## What you know
+
+- With the work around it, the photographer is worth it only from 6,000 dollars more for a house.
+- You chose the houses. You mostly sent the photographer to the older ones (column YearBuilt).
+- A question mark in the file means that the house has no such thing, or that nobody noted it.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "SalePrice"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["pictures", "photos_by", "picture_kind"]
+levels = ["photographer", "own"]
+effect = 22000.0
+says = "who took the pictures of the house, chosen by the seller (categorical: photographer, own)"
+given_by = { column = "YearBuilt", strength = -0.9 }
+
+[faults]
+label_variant = { column = "{planted}", from = "own", to = " own", share = 0.04 }
+real_zeros = ["PoolArea", "GarageArea"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 6000.0
+unit = "mean price of a house, in dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "differences"

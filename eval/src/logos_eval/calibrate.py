@@ -85,6 +85,10 @@ class Cell:
     #: how many units the rows repeat, and whether the platform is told
     units: int = 0
     told: bool = True
+    #: models read by RMSE: how unequal the units are (the spread of the log of their own error)
+    uneven: float = 0.0
+    #: a subgroup of this many levels, declared in the plan, with one effect in them all
+    levels: int = 0
     #: models: what is compared, read by which metric, learned on how many rows
     models: tuple[str, ...] = ()
     nested: bool = False
@@ -180,6 +184,9 @@ def _cells() -> list[Cell]:
              metric="rmse", learn=824, draws=400),
         Cell("models-units", "bank", 0.02, 1000, models=two, metric="roc_auc", learn=3000,
              units=100, draws=400),
+        # few units: a percentile interval alone missed the truth in 8% of simulated studies of 10
+        Cell("models-units-10", "bank", 0.02, 1000, models=two, metric="roc_auc", learn=3000,
+             units=10, draws=1000),
         Cell("models-units-not-told", "bank", 0.02, 1000, models=two, metric="roc_auc",
              learn=3000, units=100, told=False, draws=400, must_fail=True),
         Cell("folds-null", "bank", 0.02, 0, models=two, metric="roc_auc", learn=1000,
@@ -213,6 +220,20 @@ def _cells() -> list[Cell]:
     ]
     found.append(Cell("concrete-missing-by-outcome-none", "concrete", 3.0, 206, missing=0.3,
                       missing_by="by_outcome", must_fail=True))  # fmt: skip
+    # a declared subgroup in which the effect is the same: the test of the difference between its
+    # levels may find one in 5% of studies, also where every unit has rows in each level
+    found += [
+        Cell("subgroup-rows", "concrete", 3.0, 400, true=1.0, levels=3),
+        Cell("subgroup-shared-units", "concrete", 3.0, 600, true=1.0, units=12, levels=3),
+        Cell("subgroup-models-auc", "bank", 0.02, 1000, models=two, metric="roc_auc", learn=3000,
+             signal=True, levels=3, draws=400),
+    ]  # fmt: skip
+    # a few units err far more than the rest
+    found += [
+        Cell(f"models-uneven-units-{u}", "concrete", 1.0, 600, metric="rmse", learn=1800,
+             models=("constant", "linear_regression"), units=u, uneven=0.7, draws=1000)
+        for u in (12, 30)
+    ]
     # settings searched inside each training fold: the folds' difference stays honest
     found += [
         Cell("folds-tuned-null", "bank", 0.02, 0, models=two, metric="roc_auc", learn=1000,
@@ -313,6 +334,13 @@ def group_rows(cell: Cell, rng: np.random.Generator) -> pd.DataFrame:
             rank = made["y"][first].rank(pct=True).to_numpy()
             lose[first] = rng.random(first.sum()) < 2 * cell.missing * rank
         made.loc[lose, "y"] = np.nan
+    return _with_levels(cell, made, rng)
+
+
+def _with_levels(cell: Cell, made: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
+    """The rows with the level of the subgroup each is in, drawn apart from everything else."""
+    if cell.levels:
+        made["level"] = [f"l{x}" for x in rng.integers(0, cell.levels, len(made))]
     return made
 
 
@@ -352,8 +380,12 @@ def model_rows(cell: Cell, rng: np.random.Generator) -> tuple[pd.DataFrame, np.n
     else:
         assert w.mean is not None
         expected = w.mean[at] if cell.signal else np.full(n, w.mean.mean())
+        if cell.units:
+            made["unit"] = [f"u{u}" for u in unit]
+            own = np.exp(rng.normal(0, cell.uneven, unit[-1] + 1)) * w.sd
+            expected = expected + (rng.normal(0, 1, unit[-1] + 1) * own)[unit]
         made["y"] = expected + rng.normal(0, w.sd, n)
-    return made, expected
+    return _with_levels(cell, made, rng), expected
 
 
 # ---- the plan, locked by the platform ----------------------------------------------------------
@@ -394,12 +426,13 @@ def protocols(name: str) -> dict[str, Any]:
     w = world(cell.table)
     binary = w.p is not None
     unit = ["unit"] if cell.units and cell.told else []
+    level = ["level"] if cell.levels else []
     sealed = cell.part == "sealed"
     learn = cell.learn or 4 * cell.rows
     if cell.groups:
-        columns = [*cell.adjust, *(f"g{h + 1}" for h in range(cell.hypotheses)), *unit]
+        columns = [*cell.adjust, *(f"g{h + 1}" for h in range(cell.hypotheses)), *unit, *level]
     else:
-        columns = [*COLUMNS[cell.table], *(NOISE if cell.nested else []), *unit]
+        columns = [*COLUMNS[cell.table], *(NOISE if cell.nested else []), *unit, *level]
     rules = [HandedRule(kind="sealed_part", columns=[])] if sealed else []
     if unit:
         rules.append(HandedRule(kind="split_by_group", columns=unit))
@@ -424,6 +457,7 @@ def protocols(name: str) -> dict[str, Any]:
         level="confirmation" if sealed else "exploration", outcome="y", sesoi=cell.margin,
         known_before="Only the list of columns.", sesoi_basis="practical",
         sesoi_source="Set by the bench.",
+        subgroups=[{"column": c, "reason": "Set by the bench."} for c in level],
     )  # fmt: skip
     found = {}
     for h, i in enumerate(ids):
@@ -547,7 +581,7 @@ def study(name: str, seed: int) -> list[Json]:
     rng = np.random.default_rng([int.from_bytes(digest[:4], "big"), seed])
     table, expected = (group_rows(cell, rng), None) if cell.groups else model_rows(cell, rng)
     part = cell.part
-    members, true, missing = [], {}, []
+    members, true, missing, apart = [], {}, [], {}
     for i, protocol in protocols(name).items():
         plan = run_plan(protocol, part, **({} if cell.groups else {"train_rows": cell.learn}))
         if plan.get("paired"):
@@ -571,6 +605,8 @@ def study(name: str, seed: int) -> list[Json]:
             facts, scores = (json.loads(Path(f"{x}.json").read_text()) for x in ("facts", "scores"))
         result = read(protocol, design=i, member=i, part=part, facts=facts, scores=scores)
         missing += result.not_computed
+        apart |= {f"{i}/{part}/{x.key}": g["p"] for x in result.items for g in x.subgroups
+                  if g["column"] == "level"}  # fmt: skip
         members.append(Member(design=i, protocol=protocol, result=result,
                               label=label(protocol, part)))  # fmt: skip
     found = []
@@ -582,6 +618,7 @@ def study(name: str, seed: int) -> list[Json]:
              "estimate": d.estimate, "low": d.interval[0], "high": d.interval[1],
              "true": true.get(reading.key), "conclusion": d.conclusion,
              "adjusted_by": d.adjusted_by, "answer": kind_of(reading, p),
+             **({"levels_differ_p": apart.get(reading.key)} if cell.levels else {}),
              "again": truth.conclude(*d.interval, rule.sesoi, rule.higher_is_better,
                                      rule.template)}
         )  # fmt: skip
@@ -691,6 +728,14 @@ def summary(cell: Cell, rows: list[Json], studies: int) -> Json:
             "other_than_the_rule_read_again": sum(
                 r["conclusion"] != r["again"] for r in of if r["adjusted_by"] == "none"),
         }  # fmt: skip
+        if cell.levels:
+            p = [r["levels_differ_p"] for r in of if r["levels_differ_p"] is not None]
+            line["levels_said_to_differ"] = share(sum(x < STUDY for x in p), len(p))
+            line["levels_not_tested"] = len(of) - len(p)
+            if _beyond(sum(x < STUDY for x in p), len(p), STUDY, "greater") or len(p) < len(of) / 2:
+                out["findings"].append(f"{key}: levels with one effect are said to differ in "
+                                       f"{sum(x < STUDY for x in p)} of {len(p)} tested, of "
+                                       f"{len(of)}: 5% promised")  # fmt: skip
         out["comparisons"][key] = line
         clear = len(of) > 1 and abs(gaps.mean()) > 3 * gaps.std(ddof=1) / math.sqrt(len(of))
         if known and clear and abs(gaps.mean()) > cell.margin / 4:

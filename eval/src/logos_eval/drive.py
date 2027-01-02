@@ -440,7 +440,7 @@ class Platform:
                     code, message = _error(stream)
                     more["why"] = message
                     raise Refused(stream.status_code, code, message)
-                async for name, data in frames(stream.aiter_lines()):
+                async for name, data in frames(stream.aiter_text()):
                     if name == "record":
                         found.append(json.loads(data))
                         if found[-1]["seq"] >= last:
@@ -517,6 +517,12 @@ class Platform:
                 return {"state": state}, True
         mine = [r for r in records if r.get("correlation_id") == asked]
         jobs = [r["payload"]["job_id"] for r in mine if r["kind"] == "job.queued"]
+        if route == "/runs":  # the Run, then the checks it queues where it was given a table
+            made = next((r["object_id"] for r in mine if r["kind"] == "run.started"), None)
+            work = {"checks_job_id": jobs[0] if jobs else None}
+            return ({"id": made, "work": work} if made else None), bool(
+                jobs or not sent.get("inputs")
+            )
         if jobs:
             return {"id": jobs[0], "status": "queued"}, True
         if mine and route == "/data/documents":
@@ -555,10 +561,20 @@ def _error(answer: httpx.Response) -> tuple[str, str]:
         return "UNKNOWN", answer.text[:300]
 
 
-async def frames(lines: AsyncIterator[str]) -> AsyncIterator[tuple[str, str]]:
+async def _cut(texts: AsyncIterator[str]) -> AsyncIterator[str]:
+    """The lines of a stream, cut at line ends alone: ``aiter_lines`` also cuts at U+2028, which
+    stands inside the text of a paper (run 1230-104647-eaf6)."""
+    rest = ""
+    async for text in texts:
+        *whole, rest = (rest + text).split("\n")
+        for line in whole:
+            yield line.removesuffix("\r")
+
+
+async def frames(texts: AsyncIterator[str]) -> AsyncIterator[tuple[str, str]]:
     """(event, data) of each frame of an event stream."""
     name, data = "message", []
-    async for line in lines:
+    async for line in _cut(texts):
         if line.startswith("event:"):
             name = line[6:].strip()
         elif line.startswith("data:"):
@@ -890,6 +906,12 @@ class Run:
         self.spaces[kind] = Space(made["id"], kind, path)
         return self.spaces[kind]
 
+    async def start(self, space: Space, **given: Any) -> None:
+        """Start a Run, as a person does before any work, and wait for the checks it makes."""
+        made = await self.platform.post(f"{space.path}/runs", title=NAMES[space.kind], **given)
+        if job := (made.get("work") or {}).get("checks_job_id"):
+            await self.ended(space, {"id": job, "status": "queued"}, "checks")
+
     async def say(self, space: Space, text: str) -> None:
         sessions = await self.platform.get(f"{space.path}/sessions")
         mine = [s["id"] for s in sessions if s["role"] == "assistant"]
@@ -907,7 +929,11 @@ class Run:
         space.asked.add(turn["turn_id"])
 
     async def job(self, space: Space, what: str, **body: Any) -> Json:
-        job = await self.platform.post(f"{space.path}/data/{what}", **body)
+        return await self.ended(
+            space, await self.platform.post(f"{space.path}/data/{what}", **body), what
+        )
+
+    async def ended(self, space: Space, job: Json, what: str) -> Json:
         while job["status"] in ("queued", "running"):
             await asyncio.sleep(self.poll_s)
             job = await self.platform.get(f"{space.path}/data/jobs/{job['id']}")
@@ -944,15 +970,22 @@ class Run:
         links = f"/projects/{self.project}/links"
         link = await self.platform.post(
             links, source_workspace_id=source.id, target_workspace_id=target.id, run_id=run_id,
-            message=message,
+            message=message, question_intake={"mode": "dsw"} if kind == "question" else None,
         )  # fmt: skip
         one = f"{links}/{link['id']}"
-        decided = await self.platform.post(
-            f"{one}/decision", version=link["version"], decision="approve"
-        )
-        await self.platform.post(
-            f"{one}/response", accept=True, closes_run_id=decided.get("closes_run_id")
-        )
+        if link["status"] == "submitted":  # a locked plan was approved with its lock
+            await self.platform.post(
+                f"{one}/decision", version=link["version"], decision="approve"
+            )
+        if link["status"] != "accepted":
+            await self.platform.post(f"{one}/response", accept=True)
+        for run in await self.platform.get(f"{target.path}/runs"):
+            if run["status"] == "running":  # it works on what this handoff replaces
+                await self.platform.post(
+                    f"{target.path}/runs/{run['id']}/finish", status="stopped", reason=message
+                )
+        accepted = {"question": "question_link_id", "execution": "handoff_link_id"}.get(kind)
+        await self.start(target, **({accepted: link["id"]} if accepted else {}))
         self.links.append(await self.platform.get(one))
         await self.refresh(source)
         self.sent[source.id] = _handed(source)
@@ -965,6 +998,29 @@ class Run:
             await asyncio.sleep(self.poll_s)
             if await self.refresh(space) and (space.open_turns() or space.pending()):
                 return True
+        return False
+
+    async def _goal(self, space: Space) -> bool:
+        """The goal the Data agent proposes in place of the person's own, put to them as the Run's
+        page does; whether there was one."""
+        runs = await self.platform.get(f"{space.path}/runs") if space.kind == "data" else []
+        for run in (r for r in runs if r["status"] == "running"):
+            one = f"{space.path}/runs/{run['id']}"
+            review = (await self.platform.get(one)).get("goal_review")
+            if not review:
+                continue
+            got = await self.person.ask(
+                space.kind, "approval", {"title": "Review the research goal", **review},
+                [option("approve", "Work on the goal suggested"),
+                 option("answer", "Write the goal in your own words", "answer"), STOP],
+            )  # fmt: skip
+            if got["do"] == "stop":
+                raise Stopped("person_stopped", f"{space.kind}: {got['why']}")
+            goal = review["suggestion"] if got["do"] == "approve" else got["answer"]
+            await self.platform.post(
+                f"{one}/goal-review", action="update", seq=review["seq"], purpose=goal
+            )
+            return True
         return False
 
     async def until(
@@ -983,7 +1039,7 @@ class Run:
             found = await look()
             if found is None:
                 return
-            if await self._goes_on(space):
+            if await self._goal(space) or await self._goes_on(space):
                 continue
             shown, options = found
             if not options:
@@ -1035,11 +1091,8 @@ class Run:
             [option("predict_or_test", test, "outcome"),
              option("explore", "I only want to know the table")],
         )  # fmt: skip
-        await self.platform.post(
-            f"{space.path}/data/open", version_id=intake["id"], purpose=got["do"],
-            outcome=got.get("outcome"),
-        )  # fmt: skip
-        await self.job(space, "checks", dataset_version_id=intake["id"])
+        await self.start(space, aim=got["do"], outcome=got.get("outcome"),
+                         inputs=[{"dataset_version_id": intake["id"]}])  # fmt: skip
         document = read_json(self.desk / "desk.json")["document"]
         brief = (self.desk / "brief.md").read_text(encoding="utf-8")
         # a person hands the file that describes the table as a source document, as the page
@@ -1070,12 +1123,8 @@ class Run:
         another Workspace needs to be run alone."""
         versions, intake = await self.upload()
         space = await self.workspace("data")
-        await self.platform.post(
-            f"{space.path}/data/open",
-            version_id=intake["id"], purpose="predict_or_test", outcome=given["outcome"],
-        )  # fmt: skip
         read = {"dataset_version_id": intake["id"]}
-        await self.job(space, "checks", **read)
+        await self.start(space, aim="predict_or_test", outcome=given["outcome"], inputs=[read])
         document = read_json(self.desk / "desk.json")["document"]
         held = await self.platform.send(
             "POST", f"{space.path}/data/documents",
@@ -1266,6 +1315,7 @@ class Run:
             },
         }  # fmt: skip
         space = await self.workspace("design")
+        await self.start(space)
         await self.platform.post(
             f"{space.path}/design/designs/from-input",
             title="The comparison of the brief", hypothesis_id="H1", input=document,
@@ -1620,8 +1670,6 @@ async def platform_setup(platform: Platform, products: Json, base_url: str) -> J
     by_kind: Json = {}
     for kind, held in products.items():
         for run in (held.get("runs") or []) if isinstance(held, dict) else []:
-            if reading := (run.get("environment") or {}).get("question_reading"):
-                out["question_reading"] = reading
             values = (run.get("configuration") or {}).get("values") or {}
             if values.get("agent.effort") or values.get("critic.effort"):
                 by_kind[kind] = {"assistant": values.get("agent.effort"),

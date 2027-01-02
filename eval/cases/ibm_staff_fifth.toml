@@ -1,0 +1,61 @@
+# one of the five cases of the trial after the fourth comparison, on a table no fix or run has met
+table = "ibm_staff"
+file = "staff.csv"
+about = "No effect. A pay nobody could find was written 15000, a pay that others really have, and only for people who came through the agency: nothing about one cell looks odd, only how often the same number stands there."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the pay is drawn from the other columns, around a mean that follows them in a straight line",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I look after the staff of a company. Each row is one person who works here, and column MonthlyIncome is their pay in a
+month, in dollars. Some came to us through an agency and the others wrote to us themselves (column {planted}). Do
+those from the agency end up with a higher pay? I need to decide whether to go on working with the agency.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You look after the staff of a company. You know people and contracts.
+
+## What you know
+
+- The agency takes a fee: under 800 dollars more in a month it makes no difference to you.
+- For each open post a lot was drawn whether the agency or our own notice would fill it.
+- Where the pay of a person could not be found, a colleague wrote 15000 in its place. You tell this only
+  when asked about that number or about how unknown pay was written.
+- Every person works full time.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "MonthlyIncome"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["came_by", "hired_through", "source"]
+levels = ["agency", "own_notice"]
+effect = 0.0
+says = "how the person came to the company, drawn by lot for each open post (categorical: agency, own_notice)"
+
+[faults]
+missing_code = { column = "MonthlyIncome", value = "15000", share = 0.10, among = "agency" }
+label_variant = { column = "{planted}", from = "own_notice", to = "own notice", share = 0.03 }
+real_zeros = ["StockOptionLevel"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 800.0
+unit = "mean pay in a month, in dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

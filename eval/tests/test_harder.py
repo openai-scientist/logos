@@ -75,3 +75,25 @@ def test_plain_statistics_tells_the_easy_faults():
     read = [pd.read_csv(io.StringIO(c.to_csv(index=False))) for c in (made, clean)]
     found = [plain_statistics.findings(f) for f in read]
     assert {f["fault"] for f in faults if harder.judge(f, *found)["caught"]} == set(chosen)
+
+
+def test_the_core_is_scored_on_the_planted_tables_and_on_the_clean_twin(monkeypatch):
+    clean = _clean(400)
+    clean.loc[:39, "town"] = "?"  # the twin's own quirk
+    monkeypatch.setattr(harder, "load", lambda name: (clean, {
+        "missing_code": ["speed"], "label_variant": ["town"], "repeated_rows": []}))  # fmt: skip
+    line = harder._table("logos", "t")
+    told = harder.summary([line])
+    assert not told["broken"] and told["by_fault"]["repeated_rows"]["hard"] == "1/1"
+    assert told["by_fault"]["missing_code"]["easy"] == "1/1"
+    twin = told["alarms_on_clean_twins"]
+    assert twin["by_kind"]["missing_word"] == 1  # over the whole table
+    assert twin["planted_columns"]["missing_code"] == "0/1"  # not on the column of the fault
+
+    def breaks(frames):
+        raise ValueError("no")
+
+    monkeypatch.setitem(harder.TOOLS, "simple", breaks)
+    broken = harder.summary([harder._table("simple", "t")])
+    assert broken["broken"] == ["t"] and broken["caught"].startswith("0/")
+    assert broken["alarms_on_clean_twins"]["planted_columns"] == {}  # unknown, never none

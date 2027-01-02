@@ -22,6 +22,7 @@ from logos_eval import (
     drive,
     explain,
     follow,
+    ideas,
     ledger,
     plan_faults,
     plant,
@@ -369,6 +370,10 @@ def main(argv: list[str] | None = None) -> int:
     compared = commands.add_parser("compare", help="two versions of the platform, case by case")
     compared.add_argument("before", help="the commit, or its start, of the runs before")
     compared.add_argument("after", help="the commit, or its start, of the runs after")
+    widened = commands.add_parser(
+        "ideas", help="how far kept runs widened the person's ideas, counted by code; free"
+    )
+    widened.add_argument("run", nargs="+")
     keyed = commands.add_parser("topics", help="the topics' key counted again; free")
     keyed.add_argument("topic", nargs="*", default=[], help="every topic when none is named")
     explained = commands.add_parser(
@@ -437,6 +442,14 @@ def main(argv: list[str] | None = None) -> int:
     floored.add_argument("table", nargs="+", help="a public table, or a case with a clean twin")
     floored.add_argument("--seed", type=int, default=1, help="the seed of a case")
     floored.add_argument("--library", choices=("ydata", "deepchecks", "pyod"), default="ydata")
+    harder = commands.add_parser(
+        "harder", help="what a tool catches of six faults at three levels, and its alarms; free"
+    )
+    harder.add_argument("table", nargs="*", help="development tables (default: every one)")
+    harder.add_argument("--small", action="store_true", help="a fixed few tables, about a minute")
+    harder.add_argument("--tool", default="logos",
+                        choices=("logos", "simple", "ydata", "deepchecks", "pyod"))  # fmt: skip
+    harder.add_argument("--workers", type=int, default=2)
     plain = commands.add_parser(
         "plain-agent", help="the plain agent on one desk (run), its score, or all its runs"
     )
@@ -555,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(line, ensure_ascii=False), flush=True)
         elif args.command == "compare":
             _show(report.compare(report.gather(drive.RUNS), args.before, args.after))
+        elif args.command == "ideas":
+            print(ideas.text_of([(run, ideas.of_run(_folder(run))) for run in args.run]))
         elif args.command == "topics":
             lines = topic_key.check(args.topic or None)
             for line in lines:
@@ -616,6 +631,15 @@ def main(argv: list[str] | None = None) -> int:
             for line in lines:
                 print(json.dumps({k: v for k, v in line.items() if k != "alerts"},
                                  ensure_ascii=False), flush=True)  # fmt: skip
+        elif args.command == "harder":
+            from logos_eval.data_bench import harder, planted
+
+            names = args.table or (harder.SMALL if args.small else planted.public_tables())
+            lines = []
+            for line in harder.run(names, args.tool, args.workers):
+                lines.append(line)
+                print(json.dumps(line, ensure_ascii=False, default=str), flush=True)
+            _show(harder.summary(lines))
         elif args.command == "plain-agent":
             return _plain(args)
         elif args.command == "audit-inputs":

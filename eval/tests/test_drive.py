@@ -306,15 +306,15 @@ def test_the_words_the_person_is_given_are_those_of_this_series():
 
 
 def test_the_frames_of_a_stream_are_read_whole():
-    async def lines():
-        for line in (": keep-alive", "", "id: 1", "event: record", 'data: {"a":', "data: 1}", "",
-                     "event: delta", "data: x", ""):  # fmt: skip
-            yield line
+    async def texts():  # in pieces that end anywhere, a line separator inside the data
+        for text in (": keep-alive\n\nid: 1\neve", 'nt: record\r\ndata: {"a":\ndata: 1}\r',
+                     "\n\nevent: delta\nda", "ta: x\u2028y\n\n"):  # fmt: skip
+            yield text
 
     async def go():
-        return [f async for f in drive.frames(lines())]
+        return [f async for f in drive.frames(texts())]
 
-    assert asyncio.run(go()) == [("record", '{"a":\n1}'), ("delta", "x")]
+    assert asyncio.run(go()) == [("record", '{"a":\n1}'), ("delta", "x\u2028y")]
 
 
 def test_a_question_corrected_while_design_works_is_sent_on_again_once():
@@ -334,7 +334,7 @@ def test_a_question_corrected_while_design_works_is_sent_on_again_once():
             if len(tried) == 1:
                 raise drive.Refused(409, "HANDOFF_STALE", "The question changed.")
             told.append((path, body.get("target_workspace_id")))
-            return {"id": "link", "version": 1}
+            return {"id": "link", "version": 1, "status": "submitted"}
 
         async def records(self, path, last, after):
             return []
@@ -362,10 +362,11 @@ def test_a_question_corrected_while_design_works_is_sent_on_again_once():
             await run._send_again(question, design)
 
     asyncio.run(go())
-    # asked for, approved and received by the Design that works, not a new one
+    # asked for, approved and received by the Design that works, not a new one, in a Run of its own
     sent = "/projects/p/links"
     assert told == [
         (sent, "d"), (f"{sent}/link/decision", None), (f"{sent}/link/response", None),
+        ("/d/runs", None),
     ]  # fmt: skip
 
 

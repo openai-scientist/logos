@@ -1,0 +1,62 @@
+# one of the five cases of the trial after the fourth comparison, on a table no fix or run has met
+table = "black_friday"
+file = "sales.csv"
+rows = 20000          # of 166,821 purchases, drawn at random and kept in the order of the file
+about = "A true gain. Some purchases were typed in cents, only where the shop kept its old signs, so whoever averages the file as it is finds that the old signs sell more."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the sums are drawn from the other columns, around a mean that follows them in a straight line",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run a chain of shops. Each row is one purchase on our big sales day: who bought, in which kind of city, the numbers
+of the product groups, and column Purchase says how much was paid, in dollars. Some customers saw the new signs
+and the others the old ones (column {planted}). Do people spend more with the new signs? I need to decide whether to
+put them up everywhere.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run a chain of shops. You know tills and customers.
+
+## What you know
+
+- New signs are dear: under 300 dollars more for a purchase it is not worth it.
+- A coin was tossed for each customer at the door.
+- No purchase that day was over 30,000 dollars. One till counts in cents.
+- The numbers of the product groups are names, not amounts.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Purchase"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["signs", "shop_signs", "sign_kind"]
+levels = ["new", "old"]
+effect = 650.0
+says = "which signs the customer saw, chosen by tossing a coin for each customer (categorical: new, old)"
+
+[faults]
+unit_mix = { column = "Purchase", factor = 100.0, share = 0.015, among = "old" }
+label_variant = { column = "{planted}", from = "new", to = "NEW", share = 0.03 }
+real_zeros = ["Marital_Status", "Occupation"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 300.0
+unit = "mean sum of a purchase, in dollars"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "faults"

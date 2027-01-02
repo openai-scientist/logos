@@ -24,6 +24,7 @@ ignore = [
     "docs/**",
     "deploy/**",           # compose files; the images job builds the Dockerfiles
     "**/Dockerfile",
+    "stages/writing/docker/**",  # what its Dockerfile compiles to fill the LaTeX cache
     "**/.dockerignore",
     "**/.env.example",
     "LICENSE",
@@ -42,6 +43,7 @@ ignore = [
 "eval/*.json" = ["logos-eval:tests"]
 "eval/*.jsonl" = ["logos-eval:tests"]
 "eval/batches/**" = ["logos-eval:tests"]
+"eval/fixtures/so2025/**" = ["logos-contract:tests"]
 "eval/data_bench/**" = ["logos-eval:tests"]
 "eval/persons/**" = ["logos-eval:tests"]
 "eval/plain_agent/**" = ["logos-eval:tests"]
@@ -71,6 +73,12 @@ dir = "stages/execution"
 
 [projects.logos-contract]
 dir = "packages/contract"
+
+[projects.logos-engine]
+dir = "packages/engine"
+
+[projects.logos-writing]
+dir = "stages/writing"
 
 [projects.logos-eval]
 dir = "eval"

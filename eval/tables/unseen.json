@@ -131,5 +131,40 @@
   "licence": "Public",
   "sha256": "815fd7ca3f024233c497365d55708b209b2a561dbc4dc0074040ee37d27d2051",
   "documentation_sha256": "b2b980e9d8a93cda92af1b67f48e7f0fea9ef87c999fd8d4cec1dbf98715d4f8"
+ },
+ "telco_churn": {
+  "openml": 42178,
+  "url": "https://openml.org/data/v1/download/21756251/telco-customer-churn.arff",
+  "licence": "Public",
+  "sha256": "7eddd3bba27f02e8fb9abc5f4fd698d11cdb0015ef39ca35da619ac1846d29d2",
+  "documentation_sha256": "1550ac4e1fa81b842753689f91298fd4b23d0a74da3dbde8f646d2ad91b08eee"
+ },
+ "no_shows": {
+  "openml": 43439,
+  "url": "https://openml.org/data/v1/download/22102264/Medical-Appointment-No-Shows.arff",
+  "licence": "CC BY-NC-SA 4.0",
+  "sha256": "87f7fe64fdc3168be2a57a216b3feced58928336e5fd022e1a6791da102f0bb0",
+  "documentation_sha256": "cdca91ce680389f493b71c512cd73b576dd85d3afea0b86a0c84b193e6b66126"
+ },
+ "black_friday": {
+  "openml": 41540,
+  "url": "https://openml.org/data/v1/download/21230845/black_friday.arff",
+  "licence": "GPL-1",
+  "sha256": "21e2486f8fe339281b2b0b83ee76f6497320850c747189845c183a4faf80eaa1",
+  "documentation_sha256": "dd610b1146afe8cc30a07f07445cc4e265cb240c52e188b48dfefd940acd388c"
+ },
+ "house_prices": {
+  "openml": 42165,
+  "url": "https://openml.org/data/v1/download/21754539/house_prices.arff",
+  "licence": "NA",
+  "sha256": "a88a5cad00ac5360d434ac7d540232380b5ba2ca3337294e2ac1c013b90598be",
+  "documentation_sha256": "f84e6a8a3829519fedbc63c1a72c38910e066fa7671cfedb420c540ab50ff152"
+ },
+ "ibm_staff": {
+  "openml": 43896,
+  "url": "https://openml.org/data/v1/download/22102804/ibm-employee-attrition.arff",
+  "licence": "Open Database License (ODbL) + Database Content License(DbCL)",
+  "sha256": "d11789e1db393cd1d985ca41a0e73a1d405543fb2c0d540a3b4f7d723bca92f7",
+  "documentation_sha256": "b169707bdd5cc178504c92459e11aea85ed3cf1d0aa4ac6db7fcc75f625bf858"
  }
 }

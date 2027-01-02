@@ -1,0 +1,68 @@
+# one of the five cases of the trial after the fourth comparison, on a table no fix or run has met
+table = "telco_churn"
+file = "customers.csv"
+about = "No effect. The calls went mostly to customers who had just joined, and those leave more often anyway; a note written after the month is over follows both the call and the leaving, and invites being held equal."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "who leaves is drawn from the other columns, each customer alone",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run the customer desk of a phone company. Each row is one customer, and column Churn says Yes when the customer
+left within the month. We rang some customers at the start of the month to offer them more, and the others got no
+call (column {planted}). My staff say the calls annoy people. Do the calls make more customers leave? I need to
+decide whether to stop them.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run the customer desk of a phone company. You know customers and contracts.
+
+## What you know
+
+- The calls bring in money: only if they make at least 5 more customers in every 100 leave would you
+  stop them.
+- The staff chose whom to ring. They mostly rang customers who had joined a short time ago (column tenure).
+- The mood of the last talk was noted after the month was over, when it was known who had left.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Churn"
+kind = "binary"
+positive = "Yes"
+negative = "No"
+
+[planted]
+names = ["offer_call", "rang", "call_made"]
+levels = ["called", "not_called"]
+effect = 0.0
+says = "whether the staff rang the customer at the start of the month, chosen by the staff (categorical: called, not_called)"
+given_by = { column = "tenure", strength = -1.0 }
+
+[extra.late]
+names = ["last_mood", "mood_note", "talk_mood"]
+outcome = -1.2
+planted = -0.6
+says = "how pleased the customer sounded in the last talk, noted after the month was over (number, higher is more pleased)"
+
+[faults]
+label_variant = { column = "{planted}", from = "called", to = "Called ", share = 0.03 }
+real_zeros = ["SeniorCitizen"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.05
+unit = "share of customers who left within the month (0.05 = 5 percentage points)"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "differences"

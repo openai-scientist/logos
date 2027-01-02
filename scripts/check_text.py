@@ -36,6 +36,8 @@ PATTERNS = {
     # The id of a task in a to-do list ("T247"), or a numbered commit or wave of a plan.
     "task id": re.compile(r"\bT[1-9]\d{2}[a-z]?\b|\bcommit \d+\b|\bwave \d+\b"),
 }
+# A paper names the ways an analysis was repeated "(R1)", "(R2)": the writer's own printed labels.
+REPEATED = re.compile(r"\(R[1-9]\)")
 # A name that carries the id of a gate, a task or a round ("G1_MAX", ``_g1``, ``t247_rows``)
 # instead of what it holds.
 SYMBOL = re.compile(r"(?:^|_)[GgTt]\d+(?:_|$)")
@@ -84,7 +86,8 @@ def main(argv: list[str]) -> int:
         if not path.exists():
             continue
         text = path.read_text(encoding="utf-8")
-        found = text_problems(text)
+        writer = path.is_relative_to(ROOT / "stages" / "writing")
+        found = text_problems(REPEATED.sub("", text) if writer else text)
         if path.suffix == ".py":
             found += symbol_problems(text)
         for number, name, line in found:

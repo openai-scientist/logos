@@ -444,3 +444,12 @@ def test_every_run_opened_is_counted_scored_or_not(tmp_path, monkeypatch):
     stands.write_text(json.dumps(body), "utf-8")
     with pytest.raises(plant.CaseError, match="was changed"):
         row()
+
+
+def test_an_outcome_of_words_is_the_persons_outcome():
+    """The trial of five cases failed every arm on both yes-or-no outcomes: a word is no number."""
+    clean = pd.Series(["Yes", "No", "No", "Yes", "No"] * 40)
+    sound = np.ones(len(clean), dtype=bool)
+    assert study._stands_for(clean, clean, sound)
+    assert study._stands_for(clean.map({"Yes": 1, "No": 0}), clean, sound)
+    assert not study._stands_for(pd.Series(["Yes", "No"] * 100), clean, sound)

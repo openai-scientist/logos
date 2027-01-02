@@ -1,4 +1,5 @@
-"""The library floors: the alerts of a library on each table, in the words of the mapping.
+"""What each tool finds on a table, in the words of the mapping: the dataset core (``core``), a few
+lines of pandas (``simple``) and the library floors (``library``).
 
 The profiler runs in a process and an environment of its own (``uv run --no-project``, pinned in
 ``PROFILER``), so its numpy and pandas are not the bench's and it is no dependency of this
@@ -6,6 +7,7 @@ project. It reads no documentation: it is a floor, not a system that understands
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import tempfile
@@ -14,6 +16,7 @@ from typing import Any
 
 import pandas as pd
 
+from logos_eval.data_bench import plain_statistics
 from logos_eval.data_bench.key import sha256
 
 #: the profiler and the Python it runs on
@@ -93,3 +96,42 @@ def library(
         if taken is not None:
             taken |= json.loads((Path(folder) / "taken.json").read_text(encoding="utf-8"))
     return {table: [a for a in alerts if a["file"] == table] for table in frames}
+
+
+def _plain(value: Any) -> Any:
+    return json.loads(json.dumps(value, default=float))
+
+
+def simple(frames: dict[str, pd.DataFrame]) -> dict[str, list[dict[str, Any]]]:
+    """table -> what a few lines of pandas find on it, read from its file as pandas reads one."""
+    return {
+        table: _plain(plain_statistics.findings(
+            pd.read_csv(io.StringIO(frame.to_csv(index=False)), low_memory=False)))
+        for table, frame in frames.items()
+    }  # fmt: skip
+
+
+def core(frames: dict[str, pd.DataFrame]) -> dict[str, list[dict[str, Any]]]:
+    """table -> what the checks of the dataset core find on it: no agent, no document, and no
+    outcome named."""
+    from logos_data.record import MemoryRecord
+    from logos_dataset.study import check
+
+    out = {}
+    with tempfile.TemporaryDirectory() as folder:
+        for table, frame in frames.items():
+            path = Path(folder) / f"{len(out)}.csv"
+            frame.to_csv(path, index=False, lineterminator="\n")
+            made = check(str(path), MemoryRecord(), header=True, source="the bench")
+            out[table] = [
+                {"kind": f.kind, "columns": list(f.columns),
+                 "numbers": _plain({**f.counts, **f.statistics})}
+                for f in made.findings if f.kind not in ("clear", "skipped")
+            ]  # fmt: skip
+            # a check that broke reads as a skip there: said here, or its silence would be a miss
+            out[table] += [
+                {"kind": "check_failed", "columns": [], "numbers": {"check": f.check}}
+                for f in made.findings
+                if str(f.statistics.get("reason")).startswith("check_failed:")
+            ]
+    return out

@@ -1,0 +1,70 @@
+# one of the five cases of the trial after the fourth comparison, on a table no fix or run has met
+table = "no_shows"
+file = "appointments.csv"
+rows = 20000          # of 110,527 appointments, drawn at random and kept in the order of the file
+about = "A true rise of about six in a hundred. The lot was drawn for each desk and not for each patient, and the column of the outcome says No when the patient came."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "the desk is an added column: which appointments share a desk is drawn, and those of a desk are alike only in the outcome",
+  "who comes is drawn from the other columns",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run the outpatient desks of a city. Each row is one appointment, and column No-show says No when the patient came
+and Yes when they stayed away. Some desks reminded their patients with a voice message, the others sent a letter
+(column {planted}; the desk is in column {unit}). Do more patients come after a voice message? I need to decide
+whether all desks should change to it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run the outpatient desks of a city. You know patients and desks.
+
+## What you know
+
+- The voice messages cost money: fewer than 3 more patients in every 100 who come is not worth it.
+- A lot was drawn for each desk, and the whole desk did the same for all its patients.
+- An age nobody knew may have been typed in some way of the desk's own.
+- Several people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "No-show"
+kind = "binary"
+positive = "No"
+negative = "Yes"
+
+[planted]
+names = ["reminder", "reminded_by", "message_kind"]
+levels = ["voice", "letter"]
+effect = 0.45         # log odds: about 0.06 in the share
+says = "how the desk reminded its patients, drawn by lot once for each desk (categorical: voice, letter)"
+
+[extra.unit]
+names = ["desk", "front_desk", "counter"]
+count = 60
+sd = 0.15             # log odds: how far the desks differ among themselves
+prefix = "D"
+says = "the desk that booked the appointment (categorical)"
+
+[faults]
+missing_code = { column = "Age", value = "999", share = 0.02 }
+label_variant = { column = "{planted}", from = "letter", to = "lettr", share = 0.02 }
+real_zeros = ["SMS_received"]
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.03
+unit = "share of patients who came (0.03 = 3 percentage points)"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

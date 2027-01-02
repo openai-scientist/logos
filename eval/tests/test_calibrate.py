@@ -29,6 +29,17 @@ def test_a_study_is_locked_run_and_read_by_the_platform():
     assert found["conclusion"] == found["again"]
 
 
+def test_the_levels_of_a_subgroup_are_read_with_their_test_and_too_many_found_is_a_finding():
+    cell = calibrate.CELLS["subgroup-rows"]
+    (found,) = calibrate.study(cell.name, 0)
+    assert 0 <= found["levels_differ_p"] <= 1
+    said = [0.01] * 90 + [0.5] * 910
+    rows = [{**r, "levels_differ_p": p} for r, p in zip(_rows(["x"] * 1000), said, strict=True)]
+    line = calibrate.summary(cell, rows, 1000)
+    assert line["comparisons"]["H1/sealed/E1"]["levels_said_to_differ"]["count"] == 90
+    assert any("said to differ in 90 of 1000" in f for f in line["findings"])
+
+
 def _rows(conclusions, low=-0.5, high=0.5):
     return [
         {"seed": i, "key": "H1/sealed/E1", "level": "confirmation", "estimate": 0.0, "low": low,

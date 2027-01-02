@@ -22,6 +22,7 @@ models; the first two need a cap in USD, given or fixed by the batch's matrix.
 | `verify [CASE...]` | Proves by simulation that a case asks what it says (400 draws) |
 | `run CODE --max-usd N [--workspace W] [--batch B --repetition R]` | Plays the desk `CODE` on the platform, through its public API. In a batch with a matrix, `run.json` keeps the registered cell from the start: give `--repetition` where the matrix plans more than one, and the same one when a run is done again |
 | `workspaces [RUN...]` | Each Workspace against what it is for, over scored runs, beside how many runs meant to use it did; free |
+| `ideas RUN...` | How far a run widened the person's ideas before its question was chosen: directions opened and shown, those the person named and those lost, the assistant's own, drafts and how many rest on a run or a paper, whether it was talked over, studies on the card; `keys/<desk>/ideas.json` `{"named": [columns], "planted": [columns]}` says what the person knows and what was built into the rows; described, never graded; free |
 | `plan-faults` | Faults planted in right plans, and how many the platform's code tells of; free |
 | `replay` | Faults planted in the number of a study, and how many bring its claim down; run it when a rule on the level changes; free |
 | `answer CODE [JSON]` | Shows the question waiting on a desk, or answers it |
@@ -37,6 +38,7 @@ models; the first two need a cap in USD, given or fixed by the batch's matrix.
 | `probe tables\|sizes [NAME...]` | The data core on every table of the topics, and the whole chain at 1 thousand to 1 million rows: time, findings, peak memory, where it breaks; `eval/probe.jsonl`. No model |
 | `topics [ID...]` | The topics' key counted again from the frozen tables: each item code can count is the key's or not; the rest is judged by reading. No model |
 | `floor NAME... [--seed N] [--library ydata\|deepchecks\|pyod]` | What a library alone finds: on a public table planted by code, or on a case with a `clean_twin`. No model |
+| `harder [TABLE...] [--small] [--tool logos\|simple\|ydata\|deepchecks\|pyod] [--workers N]` | What the dataset core, or another tool, catches of six kinds of fault at three levels on the development tables, and its alarms on their clean twins; `--small` is eight fixed tables, about a minute. No model; run it when a check of the core changes |
 | `explain RUN [--read]` | Writes `runs/RUN/judge/task.json`, the fixed scale and every explanation of the run, for a Claude session to judge into `verdict.json` (a paid step); `--read` checks that verdict strictly into `explanation.json`, reported apart from the score |
 
 `uv run python -m logos_eval.readiness BATCH` computes, before any run is paid for, whether each

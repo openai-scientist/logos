@@ -65,8 +65,8 @@ OPENML_SETS = {
     "fps_benchmark": 44992,
 }
 #: tables outside the 45, first brought in for the second comparison, six from kings_county on for
-#: the third, eight from bike_sharing on for the fourth: no code, test, fix or run had met them
-#: (``unseen.json`` freezes them)
+#: the third, eight from bike_sharing on for the fourth, five from telco_churn on for the trial
+#: after it: no code, test, fix or run had met them (``unseen.json`` freezes them)
 UNSEEN_SETS = {
     "miami_housing": 44983,
     "cps88wages": 44984,
@@ -87,6 +87,11 @@ UNSEEN_SETS = {
     "protein_structure": 44963,
     "naval_propulsion": 44969,
     "robot_arm": 44980,
+    "telco_churn": 42178,
+    "no_shows": 43439,
+    "black_friday": 41540,
+    "house_prices": 42165,
+    "ibm_staff": 43896,
 }
 UNSEEN = ROOT / "eval" / "tables" / "unseen.json"
 #: columns taken out of an OpenML table beside the ones OpenML marks ``ignore_attribute``
@@ -96,6 +101,7 @@ OPENML_DROP = {
     "nyc_taxi_green_dec_2016": ["total_amount"],
     # the cross-validation fold of the original study, not a property of a community
     "us_crime": ["fold"],
+    "house_prices": ["Id"],  # the row's number
 }
 #: OpenML columns named V2, V3, ... whose names OpenML's own description gives, in order
 OPENML_NAMES = {

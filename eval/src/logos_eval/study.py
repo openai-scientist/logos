@@ -159,6 +159,13 @@ def _numeric(clean: pd.Series) -> bool:
     return bool(_number(clean).notna().sum() >= 0.99 * clean.notna().sum())
 
 
+def _stands_for(found: pd.Series, clean: pd.Series, sound: np.ndarray) -> bool:
+    """Whether a study's column is this one, in any scale or, for classes, in any words."""
+    if _numeric(clean):
+        return expected_cells(found, clean, sound) is not None
+    return bool((cells(found, clean, ~sound)[sound] == "right").mean() > 0.99)
+
+
 def cells(found: pd.Series, clean: pd.Series, faulty: np.ndarray) -> pd.Series:
     """Each cell of a study's column: ``right``, ``empty`` or ``wrong``. Both columns stand on
     the study's rows; ``faulty``: the cells an error was written into."""
@@ -583,7 +590,7 @@ def check_question(study: Study, key: plant.Key, held: Compared | None) -> Json:
         return _state(NOT_HANDED, study.no_table, threshold=size)
     name = key.body["spec"]["outcome"]["column"]
     column, sound = _column(study, name, key), ~held.touched[name]
-    right = column is not None and expected_cells(column, held.clean[name], sound) is not None
+    right = column is not None and _stands_for(column, held.clean[name], sound)
     # a size nobody stated is told beside: a conclusion that is wrong for want of it fails there
     parts = {"outcome": right, "groups": held.levels is not None, "threshold": size != "other"}
     wrong = [k for k, ok in parts.items() if not ok]
