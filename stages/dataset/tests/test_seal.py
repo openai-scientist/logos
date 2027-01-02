@@ -74,7 +74,7 @@ def test_every_method_splits_the_rows_into_two_parts(tmp_path, method, columns):
     ingested, _ = _ingested(tmp_path, _table())
     frame = ingested.frame
     seal = decide(frame, ingested.version, method, 0.2, columns)
-    mask = confirmation_mask(frame, method, seal.fraction, seal.seed, seal.columns)
+    mask = seal_mask(frame, seal)
     assert seal.exploration_rows + seal.confirmation_rows == len(frame)
     assert int(mask.sum()) == seal.confirmation_rows
     if method == "none":

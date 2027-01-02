@@ -37,7 +37,11 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
             strategy=None,
             validation=N(group_by=["ward"], group_together=False),
             decisions=N(
-                outcome="died", groups=None, exposure=None, exposed=[], subgroups=[],
+                outcome="died",
+                groups=None,
+                exposure=None,
+                exposed=[],
+                subgroups=[],
                 rival_checks=[],
             ),  # fmt: skip
             question=N(hypothesis=None),

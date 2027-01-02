@@ -768,8 +768,13 @@ def extract_from_document(record: WorkspaceRecord, by: str, **asked: Any) -> dic
 
 
 def read_levels(
-    record: WorkspaceRecord, column: str, codes: list[dict[str, Any]], by: str, sourced: bool,
-    quote: str | None = None, all_read: bool = True,
+    record: WorkspaceRecord,
+    column: str,
+    codes: list[dict[str, Any]],
+    by: str,
+    sourced: bool,
+    quote: str | None = None,
+    all_read: bool = True,
 ) -> dict[str, Any]:
     """What the agent read in the values of a column (``dictionary.read_levels``): the findings
     the values that are no answer became, for a step to answer, and the values no cell holds.
@@ -1548,8 +1553,14 @@ def hold(record: WorkspaceRecord, rule: dict[str, Any], by: str) -> None:
     if column in record.personal.withheld:
         return
     said = {k: rule[k] for k in ("low", "high", "written", "follows")}
-    old = [f for f in work.findings() if f.check == "agent:valid_range" and f.columns == [column]
-           and f.source != "rejected" and f.statistics["range_source"]["kind"] == CONTRACT]
+    old = [
+        f
+        for f in work.findings()
+        if f.check == "agent:valid_range"
+        and f.columns == [column]
+        and f.source != "rejected"
+        and f.statistics["range_source"]["kind"] == CONTRACT
+    ]
     if not any(f.status != "unknown" for f in old):
         same = [f for f in old if all(f.statistics.get(k) == v for k, v in said.items())]
         if not same and any(v is not None for v in said.values()):
@@ -1566,8 +1577,10 @@ def hold(record: WorkspaceRecord, rule: dict[str, Any], by: str) -> None:
     read = column in {m.column for m in meanings(work) if m.levels_read}
     if read or column in work.protected or not (rule["missing"] or rule["spellings"]):
         return
-    codes = [{"value": v, "means": rule["why"], "missing": True, "spelling_of": ""}
-             for v in rule["missing"]]
+    codes = [
+        {"value": v, "means": rule["why"], "missing": True, "spelling_of": ""}
+        for v in rule["missing"]
+    ]
     codes += [{"value": s["written"], "means": s["means"], "missing": False,
                "spelling_of": s["means"]} for s in rule["spellings"]]  # fmt: skip
     # the contract is shown the common values only: the others are still to read

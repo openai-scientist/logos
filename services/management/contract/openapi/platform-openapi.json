@@ -49019,7 +49019,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/cancel": {
       "post": {
-        "description": "Cancel the running turn, and the review of the work the platform runs beside it. A tool\nalready running finishes and its result is dropped; the answer comes once both have ended.",
+        "description": "Cancel the running turn, and the review and the literature survey the platform runs beside\nit. A tool already running finishes and its result is dropped; one that waits for that work\nends with it, so all are stopped together. The answer comes once they have ended.",
         "operationId": "cancel_turn_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__cancel_post",
         "parameters": [
           {

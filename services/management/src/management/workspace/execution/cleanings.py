@@ -317,9 +317,7 @@ async def _compared(
                 words = f"{names(f.columns)} ({f.kind.replace('_', ' ')})"
                 here = rows.loc[main_rows.index]
                 marks[words] = here | marks[words] if words in marks else here
-        return doubts.of_table(
-            protocol, main_rows, standard_of(protocol).alpha, marks, held.fewest
-        )
+        return doubts.of_table(protocol, main_rows, standard_of(protocol).alpha, marks, held.fewest)
 
     doubted = await run_in_threadpool(beside)
     return {
