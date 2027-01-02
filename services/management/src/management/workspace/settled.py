@@ -142,8 +142,9 @@ def lines(
 
 def said(rows: Iterable[Any]) -> list[dict[str, Any]]:
     """What the person said in one Workspace, word for word, each with the record that holds it:
-    the message that opened the study, then their own answers, the latest to each question. An
-    option they chose is in the assistant's words, and says so (``chosen``)."""
+    the message that opened the study, then their own answers, the latest to each question, and
+    why they turned a change down. An option they chose is in the assistant's words, and says so
+    (``chosen``)."""
     rows = list(rows)
     began, _ = _work(rows)
     first: dict[str, Any] | None = None
@@ -159,6 +160,11 @@ def said(rows: Iterable[Any]) -> list[dict[str, Any]]:
             answers[key] = {
                 "what": "answer", "question": asked, "text": p["answer"],
                 "chosen": p.get("response") == "choose", "record": row.seq,
+            }  # fmt: skip
+        elif row.kind == DECIDED and p.get("decision") == "rejected" and p.get("reason"):
+            answers[str(row.seq)] = {
+                "what": "turned down", "question": str(p.get("summary") or ""),
+                "text": p["reason"], "chosen": False, "record": row.seq,
             }  # fmt: skip
     out = [*([first] if first else []), *answers.values()]
     return [x | {"note": runs.EARLIER_DATA} if x["record"] < began else x for x in out]

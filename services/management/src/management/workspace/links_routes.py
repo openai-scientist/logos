@@ -305,8 +305,8 @@ async def hand_on(
 
 async def _publisher(db, source: Workspace, run) -> UUID | None:
     carried = kinds.kind_of(source.kind).hands_to[NEXT_STAGE[source.kind][0]]
-    rows = await db.execute(
-        select(StudyRecord.seq, StudyRecord.actor_user_id)
+    rows = await db.scalars(
+        select(StudyRecord)
         .where(
             StudyRecord.workspace_id == source.id,
             StudyRecord.object_kind == carried,
@@ -315,7 +315,7 @@ async def _publisher(db, source: Workspace, run) -> UUID | None:
         .order_by(StudyRecord.seq.desc())
         .execution_options(include_all_runs=True)
     )
-    return next((user for seq, user in rows if run.holds(seq)), None)
+    return next((row.actor_user_id for row in rows if run.holds(row)), None)
 
 
 async def _pass_on(app_state, project_id: UUID, link_id: str, manager: UUID | None) -> dict | None:

@@ -26,7 +26,7 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.projects.models import ProjectMembership
-from management.workspace import closing, continuity, kinds, links, results, runs
+from management.workspace import closing, continuity, kinds, links, results, runs, walk
 from management.workspace import intake as question_intake
 from management.workspace.access import workspace_in
 from management.workspace.intake import QuestionIntake
@@ -212,16 +212,20 @@ async def start_run(
         if chosen.primary is not None:
             await lock_project_scope(writes, project_id)
             version = await writes.scalar(
-                select(DatasetVersion).where(
-                    DatasetVersion.id == chosen.primary.dataset_version_id
-                ).with_for_update()
+                select(DatasetVersion)
+                .where(DatasetVersion.id == chosen.primary.dataset_version_id)
+                .with_for_update()
             )
             dataset = await writes.get(Dataset, version.dataset_id) if version else None
             named = chosen.described[0]
-            if (version is None or dataset is None or dataset.project_id != project_id
-                    or version.layout != named["layout"]
-                    or version.package_sha256 != named["package_sha256"]
-                    or version.output_sha256 != named["output_sha256"]):
+            if (
+                version is None
+                or dataset is None
+                or dataset.project_id != project_id
+                or version.layout != named["layout"]
+                or version.package_sha256 != named["package_sha256"]
+                or version.output_sha256 != named["output_sha256"]
+            ):
                 raise APIError(
                     409, "DATASET_CHANGED", "The selected dataset version changed; preview again"
                 )
@@ -267,13 +271,15 @@ async def start_run(
                 text=_turn_text(made, body), turn_id=session.turn_id,
             )  # fmt: skip
             work["session_id"], work["turn_id"] = str(session.id), session.turn_id
-        handed = any(i.get("object_kind") == "design.handed" for i in made.data["inputs"])
-        if workspace.kind == "execution" and handed:
-            # the Run goes on by itself: the development runs start
-            kinds.kind_of(workspace.kind).received(app_state, workspace.id, principal.user.id)
+        received = kinds.kind_of(workspace.kind).received
+        if received is not None and made.data["inputs"] and not body.defer_checks:
+            # the Run goes on by itself from what was handed on: accepted with no Run open, it
+            # started nothing then. Where a turn runs already, a second one is refused
+            received(app_state, workspace.id, principal.user.id)
     except BaseException as error:
         if not isinstance(error, APIError) or error.code not in (
-            "RUN_MISMATCH", "DATA_RUN_CHANGED"
+            "RUN_MISMATCH",
+            "DATA_RUN_CHANGED",
         ):
             await _fail(app_state, workspace.id, made.id, session, principal, error)
         raise
@@ -374,7 +380,11 @@ async def _fail(app_state, workspace_id: UUID, run_id: str, session, principal, 
     response_model=ApiResponse[dict[str, Any]],
 )
 async def resolve_goal(
-    project_id: UUID, workspace_id: UUID, run_id: str, body: GoalDecision, request: Request,
+    project_id: UUID,
+    workspace_id: UUID,
+    run_id: str,
+    body: GoalDecision,
+    request: Request,
     principal: Principal = Depends(require_active_csrf),
 ) -> ApiResponse[dict[str, Any]]:
     token = requested_run.set((workspace_id, run_id))
@@ -404,12 +414,21 @@ async def resolve_goal(
                 if not goal or goal == (run.item()["purpose"] or "").strip():
                     raise APIError(422, "GOAL_REQUIRED", "Enter a revised research goal.")
                 await append_record(
-                    db, workspace_id, kind="run.goal_updated",
-                    payload={"summary": "Research goal updated.", "purpose": goal,
-                             "review_seq": body.seq},
-                    actor_kind="user", actor_user_id=principal.user.id,
-                    object_kind=runs.RUN, object_id=run_id,
+                    db,
+                    workspace_id,
+                    kind="run.goal_updated",
+                    payload={
+                        "summary": "Research goal updated.",
+                        "purpose": goal,
+                        "review_seq": body.seq,
+                    },
+                    actor_kind="user",
+                    actor_user_id=principal.user.id,
+                    object_kind=runs.RUN,
+                    object_id=run_id,
                 )
+        if body.action == "update":  # an answered card: the study goes on by itself
+            walk.turn_ended(request.app.state, workspace_id, principal.user.id)
         said = "Research goal updated" if body.action == "update" else "Run stopped"
         return ok({"action": body.action}, said)
     finally:
@@ -504,6 +523,7 @@ async def _finished(
         requested_run.reset(token)
 
 
+@runs.until_current
 async def _complete_handoff(request, db, workspace, run_id, body, principal):
     prepare = kinds.kind_of(workspace.kind).prepare_completion
     if prepare is None or body.status != "completed":

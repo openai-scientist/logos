@@ -53,10 +53,10 @@ async def test_two_runs_on_one_load_of_the_outcome_are_two_looks(harness: Harnes
         box = await data_sandbox(context)
         box.tables[EXPLORATION] = "0" * 64  # the outcome was loaded once
         made = [
-            await box.on_run(
-                ShellRun(f"python3 a{i}.py", "succeeded", "shown", 0, {"y": {"n": 240}})
+            await box.on_run(ShellRun(f"python3 a{i}.py", "succeeded", "shown", 0, output))
+            for i, output in enumerate(
+                ({"y": {"n": 240}}, {"tests": [{"column": "age", "p_value": 0.2}] * 7})
             )
-            for i in range(2)
         ]
         rows = await records(harness, ws["id"])
 
@@ -64,7 +64,7 @@ async def test_two_runs_on_one_load_of_the_outcome_are_two_looks(harness: Harnes
     assert {core_id(m) for m in made} <= set(runs)
     assert all(runs[core_id(m)]["reads_outcome"] for m in made)
     looks = [x for x in objects_of(rows, "data.look") if x["check"] == RUN_LOOK]
-    assert len(looks) == 2
+    assert [x["comparisons"] for x in looks] == [1, 7]  # each test a run prints is counted
     assert [core_id(m) in look["based_on"] for m, look in zip(made, looks, strict=True)] == [
         True,
         True,

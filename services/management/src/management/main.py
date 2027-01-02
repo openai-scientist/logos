@@ -24,6 +24,7 @@ from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
 from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
+from management.composition.writing_runs import router as writing_runs_router
 from management.configuration.agent_models import seed_profiles
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
@@ -125,6 +126,7 @@ from management.workspace.router import router as workspaces_router
 from management.workspace.sandbox import reap_orphans
 from management.workspace.sandbox import registry as sandbox_registry
 from management.workspace.turns import Spending
+from management.workspace.writing import host as writing_host
 
 logger = logging.getLogger("management.http")
 
@@ -180,6 +182,7 @@ v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_papers_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
+v1_router.include_router(writing_runs_router)
 v1_router.include_router(admin_configuration_router)
 v1_router.include_router(explore_router)
 v1_router.include_router(content_names_router)
@@ -313,6 +316,7 @@ def create_app(
             from management.workspace import results as workspace_results
 
             await workspace_results.drain()
+            await writing_host.close(app.state)
             if provider := getattr(app.state, "model_gateway_client", None):
                 await provider[1].aclose()
             try:

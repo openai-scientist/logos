@@ -21,9 +21,16 @@ async def test_run_selection_follows_authentication_and_workspace_access(harness
         async with study_writes(harness.app.state, workspace_id) as db:
             for number, run_id in enumerate(run_ids, 1):
                 await append_record(
-                    db, workspace_id, kind="run.started", object_id=run_id,
-                    object_kind="workspace.run", version=1, status="running",
-                    payload={"data": {"number": number}}, actor_kind="user", actor_user_id=None,
+                    db,
+                    workspace_id,
+                    kind="run.started",
+                    object_id=run_id,
+                    object_kind="workspace.run",
+                    version=1,
+                    status="running",
+                    payload={"data": {"number": number}},
+                    actor_kind="user",
+                    actor_user_id=None,
                 )
 
         await login(harness, stranger, uid="outsider", email="outsider@example.com")
@@ -55,26 +62,47 @@ async def test_records_outside_a_run_are_read_with_none_while_runs_are_open(harn
         design_id, run_id = str(uuid4()), str(uuid4())
         async with study_writes(harness.app.state, workspace_id) as db:
             await append_record(
-                db, workspace_id, kind="design.assigned",
+                db,
+                workspace_id,
+                kind="design.assigned",
                 payload={"question_key": "q:1", "assignee_user_id": str(uuid4()), "due": None},
-                actor_kind="user", actor_user_id=None,
+                actor_kind="user",
+                actor_user_id=None,
             )
             await append_record(
-                db, workspace_id, kind="probe.outside", object_id=design_id,
-                object_kind="probe", payload={}, actor_kind="user", actor_user_id=None,
+                db,
+                workspace_id,
+                kind="probe.outside",
+                object_id=design_id,
+                object_kind="probe",
+                payload={},
+                actor_kind="user",
+                actor_user_id=None,
             )
         async with study_writes(harness.app.state, workspace_id) as db:
             await append_record(
-                db, workspace_id, kind="run.started", object_id=run_id,
-                object_kind="workspace.run", version=1, status="running",
-                payload={"data": {"number": 1}}, actor_kind="user", actor_user_id=None,
+                db,
+                workspace_id,
+                kind="run.started",
+                object_id=run_id,
+                object_kind="workspace.run",
+                version=1,
+                status="running",
+                payload={"data": {"number": 1}},
+                actor_kind="user",
+                actor_user_id=None,
             )
         token = requested_run.set((workspace_id, run_id))
         try:
             async with study_writes(harness.app.state, workspace_id) as db:
                 await append_record(
-                    db, workspace_id, kind="probe.inside", object_kind="probe", payload={},
-                    actor_kind="user", actor_user_id=None,
+                    db,
+                    workspace_id,
+                    kind="probe.inside",
+                    object_kind="probe",
+                    payload={},
+                    actor_kind="user",
+                    actor_user_id=None,
                 )
         finally:
             requested_run.reset(token)

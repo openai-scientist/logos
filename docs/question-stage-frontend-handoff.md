@@ -42,6 +42,12 @@ Link review and Run. PM approval covers that Link version. Accept returns the sa
 Changing the intake requires a fresh version for review. The Run detail also carries
 `question_data` with the approved data object, product hash, dataset version, and source Run.
 
+**The researcher's documents.** `GET /question/documents` lists the chosen ones: `{id, file_id,
+name, sha256, status, quoted_in, why_not_used}`, where `status` is `not_read`, `read`, `quoted`,
+`set_aside` or `gone`. `POST /question/documents` `{file_ids}` adds some to the open Run (409
+`NO_RUN` when none is open) and returns the whole list: upload the file to the project first. The
+next Run keeps them. A paid paper added here is read by the next survey of the question.
+
 `GET /question/progress` exposes `data.pin_status` (`pass`, `fail`, `na`), `pin_reason` and
 `handoff`. `GET /question/canvas` includes the chosen intake. For the researcher, show the
 version and reason when an input is missing or withdrawn. A newer Data Workspace publication can be
@@ -49,7 +55,8 @@ viewed as an alternative while the active Question Workspace Run still relies on
 
 Source scope values are `selected_only`, `search_allowed` and `propose_first`. Under
 `propose_first`, search results enter the evidence corpus after the researcher approves
-the proposed papers. New Runs default to `propose_first` when no scope is supplied. Selected
+the proposed papers. The literature survey then proposes the papers it would read, once, and
+reads the ones approved. New Runs default to `propose_first` when no scope is supplied. Selected
 papers have priority within all three scopes. In a Run with public search, show the selected
 papers and the public search trace together. The agent can consult the accepted Data Workspace publication through `read_input`
 using the reference from the context index and a topic such as `dictionary` or `findings`.

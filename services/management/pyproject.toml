@@ -26,6 +26,9 @@ dependencies = [
     "logos-execution",
     # The Writing core: a research package read as facts, the argument, the checks and the paper.
     "logos-paper",
+    # the writer of the paper and the engine it runs on, in this process
+    "logos-engine",
+    "logos-writing",
     # The data agent's sandbox: SandboxAgent on Docker (the SDK's docker extra).
     "openai-agents[docker]==0.27.0",
     # Search and metadata of public datasets for the data agent (OpenML, UCI).
@@ -54,6 +57,8 @@ logos-question = { workspace = true }
 logos-design = { workspace = true }
 logos-execution = { workspace = true }
 logos-paper = { workspace = true }
+logos-engine = { workspace = true }
+logos-writing = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]

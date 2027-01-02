@@ -12,12 +12,12 @@ An entry's ``type`` says what kind of thing is claimed and so what must back it:
 - ``inference``: what the agent concluded from evidence; labelled so, never shown as a fact.
 - ``value``: a goal or a value the researcher decided; nobody checks it, it is theirs.
 
-``verification``: ``verified`` (code confirmed it, or a quote was found word for word),
+``verification``: ``verified`` (code confirmed the claim itself: a result, or the words quoted),
 ``not_contradicted`` (an independent critic found nothing against it: that is not a proof, two
 models can agree and both be wrong), ``checking`` (an independent check is under way),
-``unchecked`` (nothing independent confirmed it), ``contradicted`` (a check found it at odds
-with the evidence), ``decided`` (the researcher's own decision). ``stale``: it rests on a data
-version that is no longer the current one."""
+``unchecked`` (nothing independent confirmed it, such as what the assistant takes a quote to mean),
+``contradicted`` (a check found it at odds with the evidence), ``decided`` (the researcher's own
+decision). ``stale``: it rests on a data version that is no longer the current one."""
 
 from __future__ import annotations
 

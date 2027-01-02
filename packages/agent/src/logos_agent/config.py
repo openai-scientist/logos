@@ -128,7 +128,7 @@ class _PatientOpenAI(AsyncOpenAI):
         return max(asked, RETRY_WAITS[min(done, len(RETRY_WAITS) - 1)])
 
 
-def _client(config: AgentConfig, http_client: httpx.AsyncClient | None) -> AsyncOpenAI:
+def client_of(config: AgentConfig, http_client: httpx.AsyncClient | None) -> AsyncOpenAI:
     redact.register(config.api_key, API_KEY)
     redact.install_log_scrubbing()
     local_tracing()
@@ -149,7 +149,7 @@ def build_model(
     ``responses`` (check first with ``ensure_api`` that the endpoint serves it). ``http_client``
     replaces the network, for a proxy or a recorded exchange. Its calls send
     ``config.model_settings()``, which the runtime takes."""
-    client = _client(config, http_client)
+    client = client_of(config, http_client)
     if config.api == "responses":
         return OpenAIResponsesModel(model=config.model, openai_client=client)
     return OpenAIChatCompletionsModel(model=config.model, openai_client=client)
@@ -166,7 +166,7 @@ async def ensure_api(config: AgentConfig, *, http_client: httpx.AsyncClient | No
     key = (config.base_url, config.model)
     if config.api != "responses" or key in _SERVED:
         return
-    client = _client(config, http_client).with_options(max_retries=0)
+    client = client_of(config, http_client).with_options(max_retries=0)
     try:
         await client.responses.create(
             model=config.model, input="ok", max_output_tokens=16, store=False

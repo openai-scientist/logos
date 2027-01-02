@@ -19,7 +19,8 @@ from management.workspace.run_scope import (
     studio_read,
 )
 
-WORKSPACE_VIEWS = {"runs", "inputs", "skills", "exposures", "events", "configuration"}
+#: what is of the Workspace and not of one Run: whoever it is given to runs all of them
+WORKSPACE_VIEWS = {"runs", "inputs", "skills", "exposures", "events", "configuration", "assignee"}
 
 
 async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
@@ -30,14 +31,17 @@ async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
         yield
         return
     index = parts.index("workspaces")
-    if (len(parts) <= index + 2 or parts[index + 2] in WORKSPACE_VIEWS
-            or (request.method == "GET" and parts[index + 2:] == ["data", "schema"])
-            # an assignment is of a question, whatever the Run: kept outside Runs, read across them
-            or parts[index + 2:] == ["design", "assignments"]
-            # asked before the Run of the designs is opened
-            or parts[index + 2:] == ["design", "designs", "check"]
-            # what was submitted is listed across Runs
-            or (request.method == "GET" and parts[index + 2:] == ["design", "reviews"])):
+    if (
+        len(parts) <= index + 2
+        or parts[index + 2] in WORKSPACE_VIEWS
+        or (request.method == "GET" and parts[index + 2 :] == ["data", "schema"])
+        # an assignment is of a question, whatever the Run: kept outside Runs, read across them
+        or parts[index + 2 :] == ["design", "assignments"]
+        # asked before the Run of the designs is opened
+        or parts[index + 2 :] == ["design", "designs", "check"]
+        # what was submitted is listed across Runs
+        or (request.method == "GET" and parts[index + 2 :] == ["design", "reviews"])
+    ):
         yield
         return
     try:
@@ -73,8 +77,10 @@ async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
                 outside_token = outside_read.set(workspace_id)
             else:
                 token = requested_run.set((workspace_id, run_id) if run_id is not None else None)
-                if (request.method == "GET" or asks) and run_id and await finished_run(
-                    db, workspace_id, run_id
+                if (
+                    (request.method == "GET" or asks)
+                    and run_id
+                    and await finished_run(db, workspace_id, run_id)
                 ):
                     read_token = studio_read.set((workspace_id, run_id))
                     if asks:

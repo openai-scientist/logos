@@ -152,6 +152,7 @@ async def _published_run(harness, client, *, sealed=False):
 
     purpose = "predict_or_test" if sealed else "explore"
     s = await study(harness, client)
+
     async def build():
         ws = await workspace(client, s)
         base = f"{s.base}/{ws['id']}/data"
@@ -161,21 +162,38 @@ async def _published_run(harness, client, *, sealed=False):
         assert upload.status_code == 201, upload.text
         version_id = await intake_of(client, s, upload.json()["data"])
         if sealed:
-            run = await _start(client, s, ws, title="Prepare the data", aim=purpose, outcome="y",
-                               inputs=[{"dataset_version_id": version_id}], defer_checks=True)
+            run = await _start(
+                client,
+                s,
+                ws,
+                title="Prepare the data",
+                aim=purpose,
+                outcome="y",
+                inputs=[{"dataset_version_id": version_id}],
+                defer_checks=True,
+            )
             seal = await client.post(
                 f"{base}/seal?run_id={run['id']}",
-                json={"method": "random", "fraction": 0.2}, headers=s.headers,
+                json={"method": "random", "fraction": 0.2},
+                headers=s.headers,
             )
             await _job(harness, client, base, seal)
             checks = await client.post(
                 f"{base}/checks?run_id={run['id']}",
-                json={"dataset_version_id": version_id, "outcome": "y"}, headers=s.headers,
+                json={"dataset_version_id": version_id, "outcome": "y"},
+                headers=s.headers,
             )
             await _job(harness, client, base, checks)
         else:
-            run = await _start(client, s, ws, title="Prepare the data", aim=purpose, outcome="y",
-                               inputs=[{"dataset_version_id": version_id, "role": "primary"}])
+            run = await _start(
+                client,
+                s,
+                ws,
+                title="Prepare the data",
+                aim=purpose,
+                outcome="y",
+                inputs=[{"dataset_version_id": version_id, "role": "primary"}],
+            )
             await jobs_of(harness.app.state).settle()
         token = requested_run.set((UUID(ws["id"]), run["id"]))
         try:
@@ -486,7 +504,8 @@ async def test_a_review_asked_for_in_question_is_answered_and_goes_with_the_hand
                 payload={"summary": "Answered: compare every city?", "answer": "yes"},
                 actor_kind="user", actor_user_id=None,
             )  # fmt: skip
-        decision = f"record:{decided.seq}"
+            await db.commit()
+        decision = f"record:question:{decided.seq}"
         recheck = {"point": "0", "answer": "disagree",
                    "reason": "The question compares every city the data holds."}  # fmt: skip
         assistant = ScriptedModel(
@@ -574,7 +593,7 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
     from management.workspace.question import store
 
     async with harness.client() as client:
-        s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
+        s, _, ws, _, run_id, chosen = await _ready_question(harness, client, group=("city", "age"))
         objection = _objection(chosen["id"], "A study is missing.", "The study is read.")
         critic_model = _critic(objection=objection)
         harness.app.state.workspace_models = lambda role: (
@@ -613,6 +632,7 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
         (card,) = [r.payload["preview"] for r in await records(harness, ws["id"])
                    if r.kind == "approval.requested"]  # fmt: skip
         assert card["basis"] == basis  # the card is the preview the approval holds to
+        assert card["brief"]["left_out"] == ["age"]  # asked, and no hypothesis covers it
         assert not [r for r in await records(harness, ws["id"])
                     if r.object_kind == "question.handed"]  # the card waits  # fmt: skip
         decided = await client.post(
@@ -709,10 +729,11 @@ async def _transfer(client, s, source, target, run, conditions=(), intake=None):
 
 
 #: what the screen sends with a link from Data to Question
-async def _ready_question(harness, client, intake=None):
+async def _ready_question(harness, client, intake=None, group=("city",)):
     """A question Workspace that reads a sealed data handoff and holds what design takes: a
     chosen question with two hypotheses design can test, and the context decided. The
-    independent review is left to the test. Returns the study, the data Workspace, the question
+    independent review is left to the test; ``group``: what the question compares, where the
+    hypotheses compare cities. Returns the study, the data Workspace, the question
     Workspace, the data Run, the question Run's id and the chosen question."""
     s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
 
@@ -750,7 +771,7 @@ async def _ready_question(harness, client, intake=None):
                 "unit": "client",
                 "population": "Bank clients",
                 "done_when": "report a difference interval",
-                "targets": {"group": ["city"], "measure": ["income"]},
+                "targets": {"group": [*group], "measure": ["income"]},
             },
         )
         await send(f"{question_url}/protocol", {"include": ["regional income"]})
@@ -802,7 +823,8 @@ async def _ready_question(harness, client, intake=None):
         await settle(harness)  # the choice sends the assistant on
         return run_id, chosen
 
-    run_id, chosen = await harness.remembered(client, ("ready_question", bool(intake)), build)
+    key = ("ready_question", bool(intake), group)
+    run_id, chosen = await harness.remembered(client, key, build)
     return s, data_ws, question_ws, dataset_run, run_id, chosen
 
 

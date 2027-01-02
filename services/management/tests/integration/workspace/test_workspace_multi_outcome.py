@@ -210,7 +210,7 @@ async def test_a_code_step_sees_neither_outcome_in_the_revision_its_preview_or_n
     assert preview.json()["data"]["integrity_errors"] == []
     cells = ["".join(c["source"]) for c in notebook.json()["cells"]]
     assert any("OUTCOMES = ['y', 'y2']" in c for c in cells)
-    assert any(c.startswith("df = apply_step(") and c.endswith(", OUTCOMES)") for c in cells)
+    assert any("    df = apply_step(" in c and c.endswith(", OUTCOMES)") for c in cells)
     assert any(with_both in c for c in cells)
 
 

@@ -146,7 +146,11 @@ async def test_no_value_is_sent_before_the_names_are_read_and_none_of_theirs_aft
     harness: Harness,
 ):
     async with harness.client() as client:
-        s, ws, _ = await _prepared(harness, client, content=people(), personal=None)
+        frame = pd.read_csv(io.BytesIO(people()))
+        # numbers with one word on several rows: the check of mixed cells names the word
+        frame["patient_code"] = [*["ZQ ward"] * 6, *range(1000, 994 + len(frame))]
+        content = frame.to_csv(index=False).encode()
+        s, ws, _ = await _prepared(harness, client, content=content, personal=None)
         # a document that quotes a row of the table: its line is withheld from every reader
         said = "One row is one client.\n" + people().decode().splitlines()[2]
         note = await _work(harness, ws, lambda r: add_document(r, "notes.txt", said, "upload"))
@@ -158,7 +162,9 @@ async def test_no_value_is_sent_before_the_names_are_read_and_none_of_theirs_aft
                    function_call("data_findings", {}, call_id="f1"),
                    function_call("study_record", {}, call_id="r1"))  # fmt: skip
         found = json.loads(_received(s, "f1"))["findings"]
+        assert "hanoi" in json.loads(_received(s, "f1"))["values_not_read"]["city"]
         ids = [f["id"] for f in found]
+        assert ("mixed_types", ["patient_code"]) in [(f["kind"], f["columns"]) for f in found]
         await _say(harness, client, s, ws, sess,
                    function_call("data_findings", {"finding_ids": ids}, call_id="f2"),
                    function_call("data_documents", {"sha256": note.sha256},

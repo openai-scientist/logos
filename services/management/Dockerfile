@@ -27,7 +27,8 @@ FROM python:3.12-slim-bookworm@sha256:e697c81897302a4c4333bade000d98038fbb21eb06
 ENV MALLOC_ARENA_MAX=2 ARROW_DEFAULT_MEMORY_POOL=system
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/app/runtime-env/bin:$PATH" HOME=/app
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fontconfig \
+# pandoc makes the Word file of a paper.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fontconfig pandoc \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system app && useradd --system --gid app --home-dir /app app
 COPY --from=tectonic /usr/local/bin/tectonic /usr/local/bin/tectonic

@@ -28,8 +28,6 @@ async def _core(harness, ws, work):
     return await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), work, actor)
 
 
-
-
 def table(n_people: int = 60, visits: int = 4, seed: int = 4) -> bytes:
     rng = np.random.default_rng(seed)
     person = np.repeat(np.arange(n_people), visits)
@@ -65,6 +63,27 @@ async def _checked(harness, client):
         return ws, base
 
     return s, *await harness.remembered(client, ("checked_visits",), build)
+
+
+async def test_a_change_and_what_it_makes_stale_are_written_together_or_not_at_all(
+    harness: Harness, monkeypatch
+):
+    async def broken(*_args, **_more):
+        raise ConnectionError("the database went away")
+
+    async with harness.client() as client:
+        s, ws, base = await _checked(harness, client)
+        before = [r.id for r in await records(harness, ws["id"])]
+        with monkeypatch.context() as patched:
+            patched.setattr(service, "_stale_in", broken)
+            answer = await client.post(
+                f"{base}/params",
+                json={"field": "min_cell", "value": 10, "reason": "few people"},
+                headers=s.headers,
+            )
+        assert answer.status_code == 500
+        assert [r.id for r in await records(harness, ws["id"])] == before
+        assert (await client.get(f"{base}/params")).json()["data"]["params"]["min_cell"] == 5
 
 
 async def test_a_change_of_a_threshold_is_recorded_and_marks_what_it_made_stale(harness: Harness):
@@ -142,7 +161,7 @@ async def test_the_context_rests_on_evidence_goes_stale_when_corrected_and_is_br
             ),
         )  # fmt: skip
         first = settled["context"]
-        assert first["certainty"] == "uncertain" and settled["replaced"] is None
+        assert first["certainty"] == "uncertain"
         assert first["datasheet"]["creator"] == "unknown"
 
         old = objects.ref("data.datacontext", object_id(first["id"], UUID(ws["id"])), 1)

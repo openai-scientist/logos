@@ -185,7 +185,10 @@ async def persons_words(app_state, workspace_id) -> list[str]:
 
 async def latest_words(app_state, workspace_id) -> list[str]:
     """The last of them, oldest first, for the assistant to see what they asked for elsewhere."""
-    return [x[:500] for x in (await persons_words(app_state, workspace_id))[-20:]]
+    return [
+        x if len(x) <= 500 else x[:500] + " [cut here: the rest is in the talk]"
+        for x in (await persons_words(app_state, workspace_id))[-20:]
+    ]
 
 
 def numbers_not_given(says: str, *found: Any) -> list[str]:

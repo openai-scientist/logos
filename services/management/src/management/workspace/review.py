@@ -59,7 +59,8 @@ logger = logging.getLogger("management.workspace.review")
 @dataclass
 class Background:
     """The reviews code started in this process, by Workspace and Run: one at a time in each,
-    awaited by the agent's review tools instead of refused while it runs."""
+    awaited by the agent's review tools instead of refused while it runs. The literature survey
+    runs in one of its own (``question.survey``)."""
 
     tasks: dict[tuple[UUID, str | None], asyncio.Task] = field(default_factory=dict)
     #: what reads the work now in each Workspace, whoever started it: a person's stop ends it
@@ -76,8 +77,9 @@ class Background:
             held.discard(task)
 
     async def stop(self, workspace_id: UUID) -> bool:
-        """End the review running in the Workspace; False when none does."""
-        held = self.reading.get(run_key(workspace_id), ())
+        """End the work running in the Workspace; False when none does."""
+        key = run_key(workspace_id)
+        held = {*self.reading.get(key, ()), *filter(None, [self.tasks.get(key)])}
         found = [t for t in held if t is not asyncio.current_task()]
         for task in found:
             task.cancel()
@@ -106,16 +108,19 @@ class Background:
         def done(t: asyncio.Task) -> None:
             self.tasks.pop(key, None)
             if not t.cancelled() and t.exception() is not None:
-                logger.warning("the review failed: %s", type(t.exception()).__name__)
+                logger.warning("the review failed: %r", t.exception())
 
         task.add_done_callback(done)
         return True
 
-    async def wait(self, workspace_id: UUID) -> None:
-        """Until the review running for ``workspace_id`` ends (its own timeout bounds it)."""
+    async def wait(self, workspace_id: UUID) -> bool:
+        """Until the review running for ``workspace_id`` ends (its own timeout bounds it); False
+        when it was stopped. A turn that ends while it waits leaves the work running: ``stop`` is
+        what ends it."""
         task = self.tasks.get(run_key(workspace_id))
         if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.wait({task})
+        return task is None or not task.cancelled()
 
     async def settle(self) -> None:
         while self.tasks:
@@ -198,9 +203,7 @@ async def ran(runtime: Runtime, text: str, turn_id: str | None = None) -> tuple[
     """How a run of a reviewer ended, and what it said: a model that calls a tool it does not
     have, or answers out of shape, ends the review ``failed`` on the record, never in an error."""
     try:
-        outcome = await run_or_busy(
-            runtime, getattr(runtime, "model", None), text, turn_id=turn_id
-        )
+        outcome = await run_or_busy(runtime, getattr(runtime, "model", None), text, turn_id=turn_id)
     except AgentsException as error:
         return f"an error of the model ({type(error).__name__})", ""
     status, said = ended(outcome)
@@ -492,7 +495,8 @@ def reviewer_tools(
         instructions name them, with what would clear it (``clear_when``). ``check``: the item of
         your checklist it fails, where they give one. ``same_as``: the id of a standing point this
         says again: all you give here takes the place of what it said."""
-        again = known(same_as) if same_as else None
+        # where no point stands there is none to say again: it is a new one
+        again = known(same_as) if same_as and checks else None
         if not (where.strip() and text.strip() and harm.strip()):
             raise Refused("say where it is, what is wrong and what harm it does")
         cited = [e.strip() for e in evidence if e.strip()]

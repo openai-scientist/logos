@@ -66,3 +66,15 @@ def test_a_critic_is_not_given_the_assistants_reasons():
     facts = {"columns": ["price"], settled.STEPS: [{"reason": "too high"}]}
     data = {"settled": ["why"], "facts": facts}
     assert settled.for_a_critic(data) == {"facts": {"columns": ["price"]}}
+
+
+def test_why_a_change_was_turned_down_is_among_the_persons_own_words():
+    words = settled.said(
+        [
+            _row("turn.started", 1, role="assistant", said="Do the radios help?"),
+            _row("approval.decided", 2, decision="rejected", summary="You rejected: Empty them.",
+                 reason="A bit over 1 can be real."),
+            _row("approval.decided", 3, decision="approved", summary="You approved: Convert."),
+        ]
+    )  # fmt: skip
+    assert [x["text"] for x in words] == ["Do the radios help?", "A bit over 1 can be real."]

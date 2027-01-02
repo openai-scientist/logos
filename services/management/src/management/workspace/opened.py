@@ -88,7 +88,8 @@ def positions(mask: np.ndarray) -> str:
     return base64.b64encode(zlib.compress(np.packbits(mask).tobytes())).decode()
 
 
-def _mask(kept: str) -> np.ndarray:
+def mask_of(kept: str) -> np.ndarray:
+    """``positions`` read back, with up to seven zeros past the last row."""
     return np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(kept)), dtype=np.uint8))
 
 
@@ -298,7 +299,7 @@ async def _roots(
 def _kept(versions: list[DatasetVersion]) -> np.ndarray | None:
     parts = [(v.source_details or {}).get("seal_part") or {} for v in versions]
     held: list[Any] = [part.get(SEALED_POSITIONS) for part in parts]
-    return next((_mask(x) for x in held if x), None)
+    return next((mask_of(x) for x in held if x), None)
 
 
 async def _over(db: AsyncSession, opening: StudyRecord, read: list[StudyRecord]) -> bool:

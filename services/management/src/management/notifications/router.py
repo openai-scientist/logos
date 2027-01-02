@@ -65,6 +65,8 @@ NotificationKind = Literal[
     "link_requested",
     "link_decided",
     "link_answered",
+    # A Workspace given to the recipient to run (`note` names it and when it is due).
+    "workspace_assigned",
     # A design was submitted (sent to the managers, `note` is its title), and the manager's
     # decision (sent to who submitted it, `note` holds the state and the reason).
     "design_submitted",

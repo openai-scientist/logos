@@ -195,15 +195,22 @@ async def test_fresh_data_runs_isolate_recipes_and_repeated_core_ids(harness: Ha
     async with harness.client() as client:
         s, ws, _, version_id = await _fresh(harness, client)
         other = await upload_dataset(
-            client, s.session, s.project["id"], name="Other", content=two_outcomes(),
+            client,
+            s.session,
+            s.project["id"],
+            name="Other",
+            content=two_outcomes(),
             filename="other.csv",
         )
         assert other.status_code == 201, other.text
         other_id = await intake_of(client, s, other.json()["data"])
         made_runs = []
         for chosen in (version_id, version_id, other_id):
-            body = {"title": "Prepare", "inputs": [{"dataset_version_id": chosen}],
-                    "aim": "explore"}
+            body = {
+                "title": "Prepare",
+                "inputs": [{"dataset_version_id": chosen}],
+                "aim": "explore",
+            }
             preview = await client.post(f"{_runs(s, ws)}/preview", json=body, headers=s.headers)
             assert preview.status_code == 200, preview.text
             assert preview.json()["data"]["datasets"][0]["version_id"] == chosen
@@ -216,7 +223,8 @@ async def test_fresh_data_runs_isolate_recipes_and_repeated_core_ids(harness: Ha
             await _done(harness)
             ended = await client.post(
                 f"{_runs(s, ws)}/{made['id']}/finish",
-                json={"status": "stopped", "reason": "Selection complete"}, headers=s.headers,
+                json={"status": "stopped", "reason": "Selection complete"},
+                headers=s.headers,
             )
             assert ended.status_code == 200, ended.text
             made_runs.append((made, ended.json()["data"]))
@@ -226,8 +234,9 @@ async def test_fresh_data_runs_isolate_recipes_and_repeated_core_ids(harness: Ha
         for made, ended in made_runs:
             own = [r for r in rows if made["seq"]["from"] < r.seq < ended["seq"]["to"]]
             recipe_ids.append(next(r.object_id for r in own if r.object_kind == "recipe"))
-            core_ids.append(next(r.object_id for r in own
-                                 if r.object_kind == "data.datasetversion"))
+            core_ids.append(
+                next(r.object_id for r in own if r.object_kind == "data.datasetversion")
+            )
             detail = (await client.get(f"{_runs(s, ws)}/{made['id']}")).json()["data"]
             assert detail["datasets"][0]["version_id"] == made["datasets"][0]["version_id"]
         assert len(set(recipe_ids)) == 3

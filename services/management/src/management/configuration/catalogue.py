@@ -32,7 +32,8 @@ def _distinct(values: list[Any]) -> list[Any]:
 
 
 Explanation = Literal["brief", "standard", "teaching"]
-Source = Literal["openalex", "crossref", "arxiv", "semantic_scholar"]
+#: ``web``: the open web, as the model's own search reads it (``question.survey``)
+Source = Literal["openalex", "crossref", "arxiv", "semantic_scholar", "europepmc", "web"]
 Sources = Annotated[list[Source], Field(min_length=1), AfterValidator(_distinct)]
 Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 assert set(Effort.__args__) == set(EFFORTS)  # type: ignore[attr-defined]
@@ -119,9 +120,10 @@ CATALOGUE: Mapping[str, Setting] = {
         ),
         Setting(
             "literature.sources", Sources,
-            ["openalex", "crossref", "arxiv", "semantic_scholar"], "run",
+            ["openalex", "crossref", "arxiv", "semantic_scholar", "europepmc", "web"], "run",
             "Literature sources",
-            "The open sources the agent and its reviewer search. Any other is not asked.",
+            "The open sources papers are searched in; web: trade reports, theses and pages no "
+            "index holds. Any other is not asked.",
             kinds=("question",),
         ),
         Setting(
@@ -136,7 +138,7 @@ CATALOGUE: Mapping[str, Setting] = {
             "Level of each test",
             "The chance of a false positive each primary test is held to, before a family of "
             "hypotheses shares it out. It is copied into a design when the design is made, and a "
-            "locked plan keeps its own. Empty: the design standard's level.",
+            "locked plan keeps its own. Empty: the platform's default level.",
             kinds=("design",),
         ),
         Setting(

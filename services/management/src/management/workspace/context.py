@@ -18,9 +18,11 @@ import asyncio
 import hashlib
 import io
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
+from xml.etree import ElementTree
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_agent.context import ContextItem, ContextManifest, index_text
@@ -30,11 +32,12 @@ from management.projects.models import ProjectFile
 from management.workspace import intake, objects, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import INPUT, append_record, study_reads, study_writes
+from management.workspace.statements import said_in, their_words
 
 ASSEMBLED = "context.assembled"
 EXTRACTED = "document.extracted"
 DOC = "doc:"
-RECORD = "record:"  # a decision or a limitation of the Workspace's record, by its seq
+RECORD = "record:"  # then the Workspace and the seq: the one name of a record (``said_in``)
 TEXT_KINDS = intake.DOCUMENT_KINDS
 #: the most characters one read of a document gives; the result says where to go on
 READ_CHARS = 12_000
@@ -59,10 +62,13 @@ def pages_of(kind: str, data: bytes) -> list[Page]:
 
         try:
             reader = PdfReader(io.BytesIO(data))
+            if reader.is_encrypted and not reader.decrypt(""):
+                return [Page(1, "", "the PDF asks for a password: upload a copy without one")]
+            sheets = list(reader.pages)
         except Exception:  # noqa: BLE001 - any failure of the parser is "cannot be read"
             return [Page(1, "", "the PDF could not be opened (damaged or encrypted)")]
         found = []
-        for number, page in enumerate(reader.pages, 1):
+        for number, page in enumerate(sheets, 1):
             try:
                 text = _clean(page.extract_text() or "")
             except Exception:  # noqa: BLE001
@@ -72,16 +78,50 @@ def pages_of(kind: str, data: bytes) -> list[Page]:
         return found
     if kind == "docx":
         try:
-            from docx import Document as Docx  # type: ignore[import-not-found]
-        except ImportError:
-            return [Page(1, "", "a Word file cannot be read here yet: upload a PDF or text")]
-        try:
-            text = "\n".join(p.text for p in Docx(io.BytesIO(data)).paragraphs)
+            text = word_text(data)
         except Exception:  # noqa: BLE001
             return [Page(1, "", "the Word file could not be opened")]
         return [Page(1, _clean(text), "" if text.strip() else "the file holds no text")]
     text = _clean(data.decode("utf-8", errors="replace"))
     return [Page(1, text, "" if text.strip() else "the file holds no text")]
+
+
+#: Word's own namespace, and the most of its text part that is unpacked
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+WORD_BYTES = 50_000_000
+
+
+def word_text(data: bytes) -> str:
+    """The paragraphs and tables of a Word file in their order, a table's row on one line."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        part = archive.getinfo("word/document.xml")
+        if part.file_size > WORD_BYTES:
+            raise ValueError("the Word file is too large to read")
+        content = archive.read(part)
+    if b"<!DOCTYPE" in content:  # Word never writes one; it is how an XML file grows unbounded
+        raise ValueError("not a Word document")
+    body = ElementTree.fromstring(content).find(f"{_W}body")  # noqa: S314 - checked above
+
+    def paragraph(node) -> str:
+        breaks = {f"{_W}tab": "\t", f"{_W}br": "\n"}
+        return "".join(
+            n.text or "" if n.tag == f"{_W}t" else breaks.get(n.tag, "") for n in node.iter()
+        )
+
+    def blocks(node) -> list[str]:
+        lines = []
+        for child in node:
+            if child.tag == f"{_W}p":
+                lines.append(paragraph(child))
+            elif child.tag == f"{_W}tbl":
+                for row in child.iter(f"{_W}tr"):
+                    cells = [" ".join(blocks(c)).strip() for c in row.findall(f"{_W}tc")]
+                    lines.append(" | ".join(cells))
+            elif child.tag in (f"{_W}sdt", f"{_W}sdtContent"):  # a content control wraps both
+                lines += blocks(child)
+        return lines
+
+    return "\n".join(blocks(body)) if body is not None else ""
 
 
 def _clean(text: str) -> str:
@@ -196,7 +236,7 @@ async def _decided(db, workspace: Workspace) -> list[ContextItem]:
     began = run.began if run is not None else 0
     return [
         ContextItem(
-            id=f"{RECORD}{r.seq}",
+            id=f"{RECORD}{workspace.kind}:{r.seq}",
             source="limitation" if r.kind == "claim.lowered" else "decision",
             title=str((r.payload or {}).get("summary") or r.kind),
             status="provided",
@@ -301,13 +341,22 @@ async def document_text(app_state, workspace_id: UUID, item_id: str) -> str:
 
 
 async def _decision(context, item_id: str) -> Result:
-    """A decision or limitation the manifest lists, whole, as its record holds it."""
+    """A decision or limitation the manifest lists, whole, as its record holds it; of another
+    Workspace of the study, the person's words the settled lines name."""
+    kind, _, number = item_id.removeprefix(RECORD).rpartition(":")
     try:
-        seq = int(item_id.removeprefix(RECORD))
+        seq = int(number)
     except ValueError as error:
         raise Refused(f"no decision {item_id!r}: read_input with no id lists them") from error
     async with study_reads(context.app_state, context.workspace_id) as db:
         workspace = await db.get(Workspace, context.workspace_id)
+        if kind and kind != workspace.kind:
+            held = await said_in(db, workspace, item_id)
+            if held is None:
+                raise Refused(f"no words of a person at {item_id!r}: the settled lines name them")
+            said = await db.get(StudyRecord, held)
+            return Result({"record": item_id, "question": said.payload.get("question"),
+                           "said": their_words(said)})  # fmt: skip
         run = await intake.current(db, workspace)
         row = await db.scalar(
             select(StudyRecord).where(

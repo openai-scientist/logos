@@ -74,7 +74,8 @@ async def said_in(db: AsyncSession, workspace: Workspace, named: str) -> UUID | 
 
 
 def _summary(made: Statement) -> str:
-    who = {"said": "the researcher said so", "sourced": "a source says so",
+    who = {"said": "the researcher said so",
+           "sourced": f"the assistant read it from this quote of a source: “{made.words}”",
            "assumed": "the assistant took it so", "not_known": "asked, not known"}  # fmt: skip
     subject = "" if made.subject == STUDY else f"{made.subject}: "
     return f"{subject}{in_words(made)} ({who[made.status]})."

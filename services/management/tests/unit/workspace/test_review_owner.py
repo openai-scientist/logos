@@ -2,7 +2,7 @@ import json
 
 import pytest
 from logos_agent import CellDisclosure
-from logos_agent.ports import Withheld
+from logos_agent.ports import Refused, Withheld
 from logos_data.review import Point, open_blockers, read_again
 
 from management.core.errors import APIError
@@ -35,6 +35,18 @@ async def test_a_minor_point_found_to_break_a_rule_blocks_and_never_less_by_sayi
     point, _ = reviewer_tools([], checks, [now], lambda note: note)
     await point.fn(text="less so", level="minor", same_as="0", **said)
     assert read_again([now], checks)[0].stops
+
+
+async def test_a_point_said_to_repeat_one_that_does_not_stand_is_still_heard():
+    """Runs of 2026-12-29: first reviews named a settled point, and the doubt was refused."""
+    said = {"where": "interval", "text": "too narrow", "harm": "too sure", "evidence": ["x"]}
+    notes: list = []
+    (point, *_) = reviewer_tools(notes, {}, [], lambda note: note)
+    await point.fn(level="important", same_as="settled-2", **said)
+    assert [n["text"] for n in notes] == ["too narrow"]
+    point, _ = reviewer_tools([], {}, [Point(id=0, text="odd")], lambda note: note)
+    with pytest.raises(Refused, match="one of 0"):  # one that stands may be meant: it is named
+        await point.fn(level="important", same_as="settled-2", **said)
 
 
 def test_a_review_passes_the_disclosure_as_one_text_and_rows_stay_withheld():

@@ -15,7 +15,6 @@ import itertools
 import json
 import logging
 from collections.abc import Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -35,7 +34,13 @@ from management.core.errors import APIError
 from management.workspace import kinds, objects, requests, runs
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes, work_of
-from management.workspace.run_scope import finished_run, requested_run, run_key, selected_run_id
+from management.workspace.run_scope import (
+    finished_run,
+    in_run,
+    requested_run,
+    run_key,
+    selected_run_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -111,17 +116,6 @@ stopped_by: dict[tuple[UUID, str | None], str] = {}
 
 _tasks: set[asyncio.Task] = set()
 _telling: dict[UUID, asyncio.Lock] = {}
-
-
-@contextmanager
-def _in_run(workspace_id: UUID, run_id: str | None):
-    """Read and write as the Run ``run_id`` of the Workspace; None: outside any Run, where what
-    comes from another Workspace is recorded."""
-    token = requested_run.set((workspace_id, run_id) if run_id else None)
-    try:
-        yield
-    finally:
-        requested_run.reset(token)
 
 
 def _spawn(work, what: str, name: str | None = None) -> None:
@@ -381,7 +375,7 @@ async def end_lost_jobs(app_state) -> list[StudyRecord]:
                 continue
             async with app_state.session_factory() as db:
                 run_id = await _still(db, row.workspace_id, row.run_id)
-            with _in_run(row.workspace_id, run_id):
+            with in_run(row.workspace_id, run_id):
                 async with study_writes(app_state, row.workspace_id) as db:
                     await append_record(
                         db, row.workspace_id, kind=job.lost, actor_kind="platform",
@@ -434,7 +428,7 @@ async def _start_again(app_state, lost: list[StudyRecord]) -> None:
                     continue  # all work is a Run's
                 workspace = await db.get(Workspace, workspace_id)
             if (again := kinds.kind_of(workspace.kind).restarted) is not None:
-                with _in_run(workspace_id, run_id):
+                with in_run(workspace_id, run_id):
                     await again(app_state, workspace, rows)
         except Exception as error:  # noqa: BLE001 - one Workspace never stops the server's start
             logger.warning("work cut off did not start again: %s", type(error).__name__)
@@ -492,7 +486,7 @@ async def _end_turns_under(app_state) -> None:
             continue
         async with app_state.session_factory() as db:
             run_id = await _still(db, row.workspace_id, row.run_id)
-        with _in_run(row.workspace_id, run_id):
+        with in_run(row.workspace_id, run_id):
             async with study_writes(app_state, row.workspace_id) as db:
                 await append_record(
                     db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",
@@ -538,7 +532,7 @@ async def _recover_turns(app_state) -> int:
         }  # fmt: skip
     for session in kept:
         if session.id not in closed:
-            with _in_run(session.workspace_id, session.run_id):
+            with in_run(session.workspace_id, session.run_id):
                 once_allowed(app_state, session.workspace_id, session.id, session.created_by)
     busy = {(session.workspace_id, session.run_id) for session in lost}
     for session in found:
@@ -549,13 +543,13 @@ async def _recover_turns(app_state) -> int:
             and session.created_by is not None
             and not scoped(session)
         ):
-            with _in_run(session.workspace_id, session.run_id):
+            with in_run(session.workspace_id, session.run_id):
                 resume(app_state, session.workspace_id, session.id, session.created_by)
     count = 0
     for session in lost:
         over = session.id in closed
         try:
-            with _in_run(session.workspace_id, None if over else session.run_id):
+            with in_run(session.workspace_id, None if over else session.run_id):
                 await _recover_turn(app_state, session, over)
             count += 1
         except Exception as error:  # noqa: BLE001 - one Workspace must not keep the server down
@@ -757,7 +751,7 @@ async def _answer(
     """The answer to the request ``row``, on the record of the Workspace that asked, in the Run
     that asked: both, or None when that Run is over and the answer only stays on the record.
     ``tried``: the platform's word on a turn that was given it and left it. Called outside any
-    Run (``_in_run``), where the request stands."""
+    Run (``in_run``), where the request stands."""
     # decided before (by a person, or "not done" and done since): the asker still gets the answer
     if await objects.status_of(db, row.study_id, row.object_id, 1) == "proposed":
         await objects.transition(
@@ -766,7 +760,7 @@ async def _answer(
     source_id = UUID(row.payload["data"]["from_workspace_id"])
     run_id = await _asking_run(db, source_id, row.object_id)
     ended = run_id is not None and await finished_run(db, source_id, run_id)
-    with _in_run(source_id, None if ended else run_id):
+    with in_run(source_id, None if ended else run_id):
         await append_record(
             db, source_id, kind=ANSWERED, **who,
             payload={"request_id": row.object_id, "done": done, "text": text,
@@ -784,7 +778,7 @@ async def _not_done(
 ) -> None:
     """Close requests nobody works on, so who asked goes on without them."""
     sources = set()
-    with _in_run(workspace_id, None):
+    with in_run(workspace_id, None):
         async with study_writes(app_state, workspace_id) as db:
             for row, _ in asked:
                 if await _waiting(db, row.payload["data"], row.object_id):
@@ -882,7 +876,7 @@ def deliver(
 
 def run_ended(app_state, workspace_id: UUID) -> None:
     """Close the requests the Run that just ended was given and left."""
-    with _in_run(workspace_id, None):
+    with in_run(workspace_id, None):
         deliver(app_state, workspace_id, starts=False)
 
 
@@ -941,7 +935,7 @@ def toolkit(context) -> list[ToolSpec]:
             raise Refused("say what was found or changed, or what is missing")
         label = f"{context.role}:{context.model}"
         # the request stands outside any Run, whichever Run answers it
-        with _in_run(context.workspace_id, None):
+        with in_run(context.workspace_id, None):
             async with study_writes(context.app_state, context.workspace_id) as db:
                 row = await objects.creation(db, context.study_id, request_id, 1)
                 if (

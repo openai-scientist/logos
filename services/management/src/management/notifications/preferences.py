@@ -56,6 +56,8 @@ KIND_GROUP = {
     "link_requested": "review",
     "link_decided": "review",
     "link_answered": "review",
+    # a Workspace given to the member who runs it
+    "workspace_assigned": "members",
     # a design: submitted to the managers, decided for who submitted it
     "design_submitted": "review",
     "design_decided": "review",

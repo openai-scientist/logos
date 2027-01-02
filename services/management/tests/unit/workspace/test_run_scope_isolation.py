@@ -86,8 +86,13 @@ def test_reads_and_new_records_are_isolated_by_run():
         token = requested_run.set((workspace, "a"))
         try:
             row = StudyRecord(
-                id=uuid4(), study_id=study, workspace_id=workspace, seq=4,
-                kind="test", actor_kind="user", record_sha256="x",
+                id=uuid4(),
+                study_id=study,
+                workspace_id=workspace,
+                seq=4,
+                kind="test",
+                actor_kind="user",
+                record_sha256="x",
             )
             db.add(row)
             db.flush()

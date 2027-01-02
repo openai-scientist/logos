@@ -34,13 +34,10 @@ class PhaseAccess:
     """How the platform reaches a kind's record for its phases. ``run(work, write=...)`` runs
     ``work(record, rows)`` on the kind's record read against its phases (``rows``: the state of
     each exit condition and the work left) and, with ``write``, persists what ``work`` appended.
-    ``moved(record, summary, entered)``: what the kind adds to its record on a move (the data
-    Workspace: a limitation for each condition carried). ``note()``: what follows the phase text
-    for the agent. ``state()``: the work as it stands, given back with a move, so that it is not
-    read again in the phase entered."""
+    ``note()``: what follows the phase text for the agent. ``state()``: the work as it stands,
+    given back with a move, so that it is not read again in the phase entered."""
 
     run: Callable[..., Awaitable[Any]]
-    moved: Callable[[Any, Any, Any], None] | None = None
     note: Callable[[], Awaitable[str]] | None = None
     state: Callable[[], Awaitable[str]] | None = None
 
@@ -126,10 +123,6 @@ async def move(
         done, entered = plan.move(
             record, now, to, by=by, summary=summary, reason=reason, reasons=reasons,
         )  # fmt: skip
-        if reached.moved is not None:
-            for left in plan.summaries(record):  # with the phases passed over by this move
-                if left.number == done.number:
-                    reached.moved(record, left, entered)
         carried = [
             text for s in plan.summaries(record) if s.number == done.number for text in s.carried
         ]

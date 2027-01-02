@@ -11,7 +11,7 @@ from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
 from sqlalchemy import text
 
-from management.workspace.data import lifecycle, lifecycle_routes, routes
+from management.workspace.data import contract, lifecycle, lifecycle_routes, routes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.projects import PROJECTS
@@ -30,6 +30,16 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import table
+
+
+@pytest.fixture(autouse=True)
+def _no_contract(monkeypatch):
+    """The scripted answers are the assistant's alone; the contract's call has its own test."""
+
+    async def write(_context) -> str:
+        return ""
+
+    monkeypatch.setattr(contract, "write", write)
 
 
 class PerWorkspace(ScriptedModel):

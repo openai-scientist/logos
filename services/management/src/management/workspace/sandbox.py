@@ -34,13 +34,17 @@ def disclosure(min_cell: int, *, open_: bool = False) -> ExecDisclosure:
     return ExecDisclosure(min_cell=min_cell, open=open_)
 
 
-def image() -> str:
-    return os.environ.get(IMAGE_ENV, DEFAULT_IMAGE)
+def image(found: tuple[Any, Any] | None = None) -> str:
+    """The image code ran in, for its record: by its id where ``found`` (``client_and_options``)
+    gives one, since a tag moved later would name another image; else the tag asked for."""
+    return getattr((found or (None, None))[1], "image", None) or os.environ.get(
+        IMAGE_ENV, DEFAULT_IMAGE
+    )
 
 
 def client_and_options(app_state) -> tuple[Any, Any] | None:
     """The SDK's Docker client with the network off, or None when Docker or the image is
-    missing."""
+    missing. The options name the image by its id, which a tag moved meanwhile does not change."""
     factory = getattr(app_state, "workspace_sandbox", None)
     if factory is not None:
         return factory()
@@ -53,11 +57,11 @@ def client_and_options(app_state) -> tuple[Any, Any] | None:
         import docker
 
         engine = docker.from_env()
-        engine.images.get(image())
+        found = engine.images.get(image()).id
     except Exception:  # no docker package, no daemon or no image: no sandbox
         return None
     return DockerSandboxClient(Limited(engine)), DockerSandboxClientOptions(
-        image=image(), network_mode="none", labels={KIND_LABEL: "data", BOOT_LABEL: BOOT}
+        image=found, network_mode="none", labels={KIND_LABEL: "data", BOOT_LABEL: BOOT}
     )
 
 

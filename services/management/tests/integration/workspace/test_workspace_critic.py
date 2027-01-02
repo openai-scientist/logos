@@ -31,6 +31,7 @@ from management.workspace.record import Actor, append_record, object_id, study_w
 from management.workspace.review import background_of
 from management.workspace.run_scope import requested_run
 from management.workspace.sandbox import image
+from management.workspace.statements import state
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -56,6 +57,7 @@ from tests.integration.workspace.test_workspace_spending import usage
 
 SECRET_FINDING = "ghi-chu-rieng-cua-tro-ly-ve-thu-nhap"
 SECRET_STEP = "ghi-chu-rieng-cua-tro-ly-ve-tuoi"
+SECRET_REASON = "ly-do-rieng-cua-tro-ly-ve-thoi-diem"
 SECRET_TEXT = "loi-ket-luan-rieng-cua-tro-ly"
 ASSISTANT = "assistant:ScriptedModel"
 CRITIC = "critic:critic-model"
@@ -135,6 +137,11 @@ async def _assistant_work(harness, ws) -> dict:
             payload={"summary": "The agent answered.", "text": SECRET_TEXT, "role": "assistant"},
             actor_kind="agent", actor_user_id=None, actor_label=ASSISTANT,
         )  # fmt: skip
+        who = Actor("agent", None, ASSISTANT)
+        await state(db, UUID(ws["id"]), who, "age", "timing", "before_outcome",
+                    because=SECRET_REASON)  # fmt: skip
+        await state(db, UUID(ws["id"]), who, "income", "timing", "before_outcome",
+                    document=("sha", "income at the first visit"))  # fmt: skip
     return {"run": run, "finding": finding, "step": step}
 
 
@@ -204,8 +211,8 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
     # the blind run saw nothing of the assistant's work
     seen = json.dumps([c.input for c in critic.calls[: len(blind)]], ensure_ascii=False,
                       default=str)  # fmt: skip
-    for secret in (SECRET_FINDING, SECRET_STEP, SECRET_TEXT, mine["finding"], mine["step"],
-                   mine["run"].split("~")[0]):  # fmt: skip
+    for secret in (SECRET_FINDING, SECRET_STEP, SECRET_TEXT, SECRET_REASON,
+                   mine["finding"], mine["step"], mine["run"].split("~")[0]):  # fmt: skip
         assert secret not in seen, secret
     # the columns and the library's findings open both runs: neither has a tool to ask again
     for first in (critic.calls[0], critic.calls[len(blind)]):
@@ -220,6 +227,11 @@ async def test_the_blind_analysis_sees_nothing_of_the_assistant_and_is_locked_fi
         r for r in rows if r.object_kind == critic_module.BLIND and r.kind == "object.committed"
     ]
     content = {k: v for k, v in locked.payload["data"].items() if k != "sha256"}
+    # an assumed moment comes as such, with no reason; the quote of a source stays
+    timed = {t["column"]: t for t in content["brief"]["timing_answers"]}
+    assert timed["age"] == {"column": "age", "when": "known before the outcome",
+                            "status": "assumed"}  # fmt: skip
+    assert timed["income"]["reason"] == "income at the first visit"
     assert locked.status == "committed" and locked.payload["data"]["sha256"] == digest(content)
     assert locked.payload["data"]["findings"][0]["name"] == "ma-dac-biet"
     assert locked.payload["data"]["findings"][0]["evidence"] == [end_code, own]
@@ -319,6 +331,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
                 ),
                 _point("missed", "The assistant missed 999 in pdays.", [good]),
                 _point("no_such", "Something is missed in pdays.", [good, "nope"]),
+                _point("unrep_step", "The step on pdays drops a group.", [bad, step["id"]]),
                 [assistant_message("Comparison done.")],
             ],
         )
@@ -340,14 +353,19 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         flagged = judged["There are 12345 rows off in pdays."]
         assert flagged["status"] != "rejected" and flagged["unsourced_numbers"] == ["12345"]
         assert judged["The code 999 of pdays."]["status"] == "rejected"  # nothing of its own
-        # a change that was measured and approved is traced: a doubt about it stops nothing. Twice
+        # a change the researcher approved is traced: a doubt about it stops nothing. Twice
         # one undid the right repair of 840 prices the newcomer had approved
         on_step = judged["The step on 999 of pdays loses it."]
         assert on_step["status"] == "open" and on_step["rule"] is None
         # and it is passed on to the person who approved the change, who decides
-        (passed,) = [r.payload for r in await records(harness, ws["id"])
-                     if r.payload.get("key", "").startswith("objection:")]  # fmt: skip
+        passed, doubtful = [r.payload for r in await records(harness, ws["id"])
+                            if r.payload.get("key", "").startswith("objection:")]  # fmt: skip
         assert passed["evidence"][0]["says"] == on_step["text"] and "pdays" in passed["headline"]
+        # with what came of running the evidence again, as it was
+        assert passed["unsure"].startswith("Every run it cites gave the same output again.")
+        assert (
+            "Not all the evidence held up: the critic's run did not repeat." in doubtful["unsure"]
+        )
         assert judged["The assistant missed 999 in pdays."]["status"] == "open"
         # an id that names nothing goes back to the critic with the ids there are
         assert "Something is missed in pdays." not in judged
@@ -356,7 +374,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         assert "nope" in told[0] and step["id"] in told[0]
         assert "needs none of its ids" in told[0]  # a live critic gave its point up here
         # the critic is not right by default and nothing it said was applied
-        assert len(progress["critique_limitations"]) == 6
+        assert len(progress["critique_limitations"]) == 7
         assert "The code 999 of pdays is handled wrongly." in progress["critique_limitations"][0]
         assert "numbers not in the evidence: 12345" in progress["critique_limitations"][3]
 
@@ -375,7 +393,7 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         assert again.status_code == 200, again.text  # the latest answer counts
         left = (await _progress(client, base))["critique_limitations"]
         # the researcher's word goes with the point: only its reviewer closes one
-        assert len(left) == 6 and "the researcher disagrees: keep the assistant's way" in left[0]
+        assert len(left) == 7 and "the researcher disagrees: keep the assistant's way" in left[0]
 
 
 async def _open_lifecycle(harness, client, *, level=None, purpose="prepare_for_others"):
@@ -855,18 +873,25 @@ async def test_critique_cannot_write_after_its_run_finishes(harness: Harness):
             started.set()
             await release.wait()
             async with study_writes(harness.app.state, UUID(ws["id"])) as db:
-                await append_record(db, UUID(ws["id"]), kind="critic.stale_test",
-                                    payload={"summary": "late"}, actor_kind="user",
-                                    actor_user_id=UUID(s.session["user"]["id"]))
+                await append_record(
+                    db,
+                    UUID(ws["id"]),
+                    kind="critic.stale_test",
+                    payload={"summary": "late"},
+                    actor_kind="user",
+                    actor_user_id=UUID(s.session["user"]["id"]),
+                )
 
         manager = background_of(harness.app.state)
         scope = requested_run.set((UUID(ws["id"]), run_id))  # a review is of one Run
         assert manager.start(UUID(ws["id"]), delayed)
         requested_run.reset(scope)
         await started.wait()
-        finished = await client.post(f"{base}/{run_id}/finish",
-                                     json={"status": "stopped", "reason": "done"},
-                                     headers=s.headers)
+        finished = await client.post(
+            f"{base}/{run_id}/finish",
+            json={"status": "stopped", "reason": "done"},
+            headers=s.headers,
+        )
         assert finished.status_code == 200, finished.text
         release.set()
         await manager.settle()

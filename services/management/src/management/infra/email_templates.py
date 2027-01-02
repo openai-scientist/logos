@@ -252,6 +252,11 @@ _NOTICES = {
         "A member accepted or declined a link you asked for or decided on.",
         "Open the project's link requests to see what runs now.",
     ),
+    "workspace_assigned": (
+        "Workspace assigned to you",
+        "A project manager gave you a workspace, and the dataset it studies, to run.",
+        "Open the workspace to see the dataset and when the work is due.",
+    ),
     "design_submitted": (
         "Design to review",
         "A project member submitted an experiment design for approval.",

@@ -10,6 +10,7 @@ from uuid import UUID
 from logos_design import inputs
 from logos_design.model import DataFacts, Exposure
 from logos_design.parts import same_unit
+from logos_question.hypothesis_candidates import CandidateInput
 from logos_question.objects import Sesoi
 from sqlalchemy import select
 
@@ -19,7 +20,7 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.question.agent import Settled, question_toolkit
 from management.workspace.record import Actor, append_record, study_writes
 from management.workspace.statements import state
-from management.workspace.turns import WorkspaceContext
+from management.workspace.turns import WorkspaceContext, read_input_tool
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import quiet, records
 from tests.integration.workspace.test_workspace_runs import _designed_from_handoff
@@ -76,6 +77,13 @@ async def test_what_the_person_said_reaches_the_plan_and_no_assistant_writes_ove
                 because="", ref="price"),
     ])  # fmt: skip
     assert [x["kept_as"] for x in told.data["settled"]] == ["said"] * 3 + ["assumed"]
+    # the same name reads the words back and is something a new question may rest on
+    read = await read_input_tool(context).fn(f"record:data:{late.seq}")
+    assert read.data["said"] == LATE
+    drafted = await tools["question_propose_hypothesis_candidates"](
+        [CandidateInput(statement="Older stones cost more", refs=[f"record:data:{late.seq}"])]
+    )
+    assert [c["statement"] for c in drafted.data["candidates"]] == ["Older stones cost more"]
     # an assistant's later word, from any Workspace, replaces none of it
     async with study_writes(harness.app.state, data) as db:
         for subject, aspect, value in (

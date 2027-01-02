@@ -127,8 +127,15 @@ async def _go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         run = None if workspace is None else await runs.may_work(db, workspace_id, "code")
-    if run is None:
-        return
+        # a goal put before them is a card too: another turn would take it away unanswered
+        if (
+            run is None
+            or workspace.kind == "data"
+            and runs.goal_review(
+                await runs._records_between(db, workspace_id, run.id, run.start_seq, None)
+            )
+        ):
+            return
     actor = Actor("agent", user_id, f"{Role.ASSISTANT}:platform")
     phase = phases.reader(app_state, workspace_id, actor)
     until = (run.data.get("plan") or {}).get("until")

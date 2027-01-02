@@ -328,7 +328,8 @@ async def append_record(
         study_id=workspace.project_id,
         workspace_id=workspace.id,
         run_id=(requested[1] or None)
-        if requested is not None and requested[0] == workspace_id else None,
+        if requested is not None and requested[0] == workspace_id
+        else None,
         seq=workspace.last_seq,
         kind=kind,
         object_id=object_id,

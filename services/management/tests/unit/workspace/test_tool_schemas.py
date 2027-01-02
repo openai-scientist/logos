@@ -28,7 +28,6 @@ def _check(schema, path):
             _check(child, f"{path}.{group}[{i}]")
 
 
-
 def _untyped(schema, path="") -> list[str]:
     found = []
     if isinstance(schema, dict):
@@ -74,8 +73,15 @@ def test_a_card_reads_what_its_tool_is_given():
 @pytest.mark.parametrize("kind", kinds.NAMES)
 def test_workspace_tool_schemas_have_typed_parameters(kind):
     context = SimpleNamespace(
-        app_state=None, workspace_id=uuid4(), study_id=uuid4(), user_id=uuid4(),
-        kind=kind, role="assistant", model="test", design_id=None, session_id=uuid4(),
+        app_state=None,
+        workspace_id=uuid4(),
+        study_id=uuid4(),
+        user_id=uuid4(),
+        kind=kind,
+        role="assistant",
+        model="test",
+        design_id=None,
+        session_id=uuid4(),
         reading="each",
     )
     tools = [read_input_tool(context)]

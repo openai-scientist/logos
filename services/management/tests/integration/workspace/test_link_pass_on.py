@@ -11,6 +11,7 @@ from management.projects.models import Notification
 from management.workspace import links, objects, runs_routes
 from management.workspace.links_routes import hand_on
 from management.workspace.models import Workspace
+from management.workspace.question import phase_hooks
 from management.workspace.record import study_writes
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -49,7 +50,9 @@ async def _told(harness, kind):
         return [(str(n.recipient_user_id), n.note) for n in rows]
 
 
-async def test_an_approval_can_pass_the_handoff_on(harness: Harness):
+async def test_an_approval_can_pass_the_handoff_on(harness: Harness, monkeypatch):
+    began = []
+    monkeypatch.setattr(phase_hooks, "go_on", lambda *given: began.append((given[1], given[3])))
     async with harness.client() as client, harness.client() as mate:
         s, question, pal, link, url = await _asked(harness, client, mate)
         body = {"version": link["version"], "decision": "approve", "pass_on": True}
@@ -68,12 +71,15 @@ async def test_an_approval_can_pass_the_handoff_on(harness: Harness):
         # it opens no Run: the researcher starts it, from what arrived
         runs = f"{s.base}/{question['id']}/runs"
         assert (await mate.get(runs)).json()["data"] == []
+        began.clear()  # what begins as it arrives finds no Run to work in
         started = await mate.post(
             runs,
             headers=mutation_headers(pal["csrf_token"]),
             json={"title": "Question", "question_link_id": link["id"]},
         )
         assert started.status_code == 201, started.text
+        # with a Run to work in, the assistant begins: nobody meets an empty screen
+        assert began == [(UUID(question["id"]), phase_hooks.GREET)]
 
 
 async def test_an_approval_that_cannot_be_passed_on_waits_for_the_requester(
@@ -178,9 +184,7 @@ async def _hand_on(harness, user_id, s, data, run):
         user = await db.get(User, UUID(str(user_id)))
         source = await db.get(Workspace, UUID(data["id"]))
     principal = Principal(user=user, session=None, raw_secret="")
-    return await hand_on(
-        harness.app.state, principal, UUID(s.project["id"]), source, run["id"], ""
-    )
+    return await hand_on(harness.app.state, principal, UUID(s.project["id"]), source, run["id"], "")
 
 
 async def test_the_only_manager_hands_a_run_on_with_the_click_that_completes_it(
@@ -206,7 +210,11 @@ async def test_completing_a_run_answers_with_its_handoff(harness: Harness, monke
     async with harness.client() as client:
         s, ws, _, version = await _two_outcome_workspace(harness, client, "explore")
         run = await run_tests._start(
-            client, s, ws, aim="explore", outcome="y",
+            client,
+            s,
+            ws,
+            aim="explore",
+            outcome="y",
             inputs=[{"dataset_version_id": version, "role": "primary"}],
         )
         url = f"{s.base}/{ws['id']}/runs/{run['id']}/finish"
@@ -234,7 +242,11 @@ async def test_a_run_that_published_nothing_is_not_handed_on(harness: Harness):
     async with harness.client() as client:
         s, data, _, version = await _two_outcome_workspace(harness, client, "explore")
         run = await run_tests._start(
-            client, s, data, aim="explore", outcome="y",
+            client,
+            s,
+            data,
+            aim="explore",
+            outcome="y",
             inputs=[{"dataset_version_id": version, "role": "primary"}],
         )
         assert await _hand_on(harness, s.session["user"]["id"], s, data, run) is None

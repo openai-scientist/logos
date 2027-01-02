@@ -338,8 +338,6 @@ class WorkspaceContext:
     scope: str = STRICT
     #: the fewest rows a cell it sees may rest on, unless ``open`` (``exposure.may_see``)
     min_cell: int | None = None
-    #: how its question Run reads the literature (``Settings.question_reading``)
-    reading: str | None = None
     #: the plan an independent critic reads: its records are kept apart by it
     design_id: str | None = None
     session_id: UUID | None = None
@@ -615,7 +613,7 @@ def read_input_tool(context: WorkspaceContext, *, blind: bool = False) -> ToolSp
         if context.kind == "question" and row.workspace_id == context.workspace_id:
             workspace = await db.get(Workspace, context.workspace_id)
             run = await intake.current(db, workspace)
-            if run is not None and not run.holds(row.seq):
+            if run is not None and not run.holds(row):
                 raise Refused("This object was produced outside the current Research Run.")
         data = row.payload.get("data", {})
         if context.kind == "data":  # an item on a column of personal data: what it is, no more
@@ -824,7 +822,6 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         run_note = None if own else instructions_for(active_run)
         in_run = active_run is not None
         until = (active_run.data.get("plan") or {}).get("until") if in_run and not own else None
-        environment = (active_run.data.get("environment") or {}) if in_run else {}
         used = await in_use(db, workspace)
         explanation = used["agent.explanation"]
     run_note = "\n\n".join(x for x in (run_note, names_note) if x) or None
@@ -843,7 +840,6 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, **sees, context_index=shown,
             in_run=in_run, model_settings=settings, explanation=explanation, until=until,
-            reading=environment.get("question_reading"),
         )  # fmt: skip
     sandbox = await kind.sandbox.make(context)
     return build_runtime(
@@ -871,7 +867,6 @@ def _context(
     user_id: UUID,
     model,
     scope=STRICT,
-    reading: str | None = None,
     min_cell: int | None = None,
 ):
     return WorkspaceContext(
@@ -884,7 +879,6 @@ def _context(
         model=getattr(model, "model", None) or type(model).__name__,
         scope=scope,
         min_cell=min_cell,
-        reading=reading,
         session_id=session.id,
     )
 
@@ -914,15 +908,13 @@ def build_runtime(
     until: str | None = None,
     model_settings=None,
     explanation: str = "standard",
-    reading: str | None = None,
 ):
     """The agent of a session. ``skills``: the
     Workspace's Skills from the Registry (``make_runtime`` reads them; none when not given).
     ``run_note``: what it is told of the Run it works in (``runs.instructions_for``).
-    ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``).
-    ``reading``: as ``WorkspaceContext`` holds it."""
+    ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``)."""
     role = Role(session.role)
-    context = _context(app_state, workspace, session, user_id, model, scope, reading, min_cell)
+    context = _context(app_state, workspace, session, user_id, model, scope, min_cell)
     kit = _toolkit_of(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     if role == Role.TUTOR:
@@ -933,9 +925,11 @@ def build_runtime(
     instructions = INSTRUCTIONS
     if workspace.kind == "data" and role == Role.ASSISTANT:
         instructions += (
-            "\nIf the pinned dataset and research goal conflict, call data_review_goal once "
-            "and end the turn. Do not ask for a replacement upload or use ask_researcher for "
-            "this mismatch. Missing documentation alone is not a goal mismatch."
+            "\nIf the pinned dataset has no column the research goal could be answered from, call "
+            "data_review_goal once and end the turn. Do not ask for a replacement upload or use "
+            "ask_researcher for this mismatch. Where the columns are there, whom the rows stand "
+            "for, how they were made and missing documentation are limits of the answer, not a "
+            "mismatch: say them and go on."
         )
     kind = kinds.kind_of(workspace.kind)
     if kind.instructions and kit is kind.toolkit:

@@ -45,32 +45,73 @@ async def test_question_run_selects_accepted_link(harness: Harness, monkeypatch)
             doc = await _upload(client, s, f"{name}.txt", name.encode(), "text/plain")
             link_id, pin_id, run_id = str(uuid4()), uuid4(), str(uuid4())
             item = {"kind": "data.handoff", "object_id": name, "version": 1}
-            binding = {**item, "workspace_id": str(source_id), "run_id": run_id,
-                       "input_id": str(pin_id), "product_sha256": name,
-                       "dataset_version_id": str(uuid4()), "dataset_sha256": name}
-            selection = {"mode": "dsw", "objective": name, "public_sources": "selected_only",
-                         "documents": [{"file_id": doc["id"], "sha256": doc["sha256"],
-                                        "name": f"{name}.txt"}]}
-            data = {"source": {"workspace_id": str(source_id), "kind": "data", "run_id": run_id,
-                               "run_number": 1},
-                    "target": {"workspace_id": str(target_id)},
-                    "items": [{**item, "preview": {}}], "question_intake": selection,
-                    "decision": {"approved_items": [item], "conditions": [name],
-                                 "by": "manager", "on_version": 1},
-                    "response": {"pins": [str(pin_id)], "question_data": binding}}
+            binding = {
+                **item,
+                "workspace_id": str(source_id),
+                "run_id": run_id,
+                "input_id": str(pin_id),
+                "product_sha256": name,
+                "dataset_version_id": str(uuid4()),
+                "dataset_sha256": name,
+            }
+            selection = {
+                "mode": "dsw",
+                "objective": name,
+                "public_sources": "selected_only",
+                "documents": [
+                    {"file_id": doc["id"], "sha256": doc["sha256"], "name": f"{name}.txt"}
+                ],
+            }
+            data = {
+                "source": {
+                    "workspace_id": str(source_id),
+                    "kind": "data",
+                    "run_id": run_id,
+                    "run_number": 1,
+                },
+                "target": {"workspace_id": str(target_id)},
+                "items": [{**item, "preview": {}}],
+                "question_intake": selection,
+                "decision": {
+                    "approved_items": [item],
+                    "conditions": [name],
+                    "by": "manager",
+                    "on_version": 1,
+                },
+                "response": {"pins": [str(pin_id)], "question_data": binding},
+            }
             async with harness.factory() as db:
-                db.add(WorkspaceInput(id=pin_id, workspace_id=target_id, object_id=name,
-                                      version=1, source_workspace_id=source_id))
-                await append_record(db, source_id, kind="link.accepted", object_id=link_id,
-                                    object_kind=links.LINK, version=2, status="accepted",
-                                    payload={"data": data}, actor_kind="user", actor_user_id=None)
+                db.add(
+                    WorkspaceInput(
+                        id=pin_id,
+                        workspace_id=target_id,
+                        object_id=name,
+                        version=1,
+                        source_workspace_id=source_id,
+                    )
+                )
+                await append_record(
+                    db,
+                    source_id,
+                    kind="link.accepted",
+                    object_id=link_id,
+                    object_kind=links.LINK,
+                    version=2,
+                    status="accepted",
+                    payload={"data": data},
+                    actor_kind="user",
+                    actor_user_id=None,
+                )
                 await db.commit()
             ids.append((link_id, selection, binding, pin_id))
         url = f"{s.base}/{target['id']}/runs"
         opened = []
         for link_id, selection, binding, _ in ids:
-            response = await client.post(url, json={"title": selection["objective"],
-                                                    "question_link_id": link_id}, headers=s.headers)
+            response = await client.post(
+                url,
+                json={"title": selection["objective"], "question_link_id": link_id},
+                headers=s.headers,
+            )
             assert response.status_code == 201, response.text
             run = response.json()["data"]
             assert run["question_intake"] == selection
@@ -93,7 +134,8 @@ async def test_question_run_selects_accepted_link(harness: Harness, monkeypatch)
         other = await workspace(client, s, kind="question", name="Other")
         foreign_url = f"{s.base}/{other['id']}/runs"
         foreign = await client.post(
-            foreign_url, json={"title": "foreign", "question_link_id": ids[0][0]},
+            foreign_url,
+            json={"title": "foreign", "question_link_id": ids[0][0]},
             headers=s.headers,
         )
         assert foreign.status_code == 409 and "HANDOFF_UNAVAILABLE" in foreign.text
@@ -102,13 +144,16 @@ async def test_question_run_selects_accepted_link(harness: Harness, monkeypatch)
             pin = await db.get(WorkspaceInput, ids[0][3])
             pin.unpinned_at = datetime.now(UTC)
             await db.commit()
-        stale = await client.post(url, json={"title": "stale", "question_link_id": ids[0][0]},
-                                  headers=s.headers)
+        stale = await client.post(
+            url, json={"title": "stale", "question_link_id": ids[0][0]}, headers=s.headers
+        )
         assert stale.status_code == 409 and "HANDOFF_UNAVAILABLE" in stale.text
-        missing = await client.post(url, json={"title": "missing", "question_link_id": "missing"},
-                                    headers=s.headers)
+        missing = await client.post(
+            url, json={"title": "missing", "question_link_id": "missing"}, headers=s.headers
+        )
         assert missing.status_code == 404
         assert len((await client.get(url)).json()["data"]) == 2
+
 
 async def test_real_accepted_question_handoff_requires_explicit_start(harness: Harness):
     from tests.integration.workspace.test_workspace_runs import _published_run
@@ -118,17 +163,26 @@ async def test_real_accepted_question_handoff_requires_explicit_start(harness: H
         project = s.base[: -len("/workspaces")]
         doc = await _upload(client, s, "source.txt", b"Reference", "text/plain")
         created = await client.post(
-            f"{project}/links", headers=s.headers,
-            json={"source_workspace_id": data["id"], "target_workspace_id": question["id"],
-                  "run_id": source_run["id"], "message": "Use source",
-                  "question_intake": {"mode": "dsw", "objective": "Question",
-                                      "documents": [{"file_id": doc["id"]}]}},
+            f"{project}/links",
+            headers=s.headers,
+            json={
+                "source_workspace_id": data["id"],
+                "target_workspace_id": question["id"],
+                "run_id": source_run["id"],
+                "message": "Use source",
+                "question_intake": {
+                    "mode": "dsw",
+                    "objective": "Question",
+                    "documents": [{"file_id": doc["id"]}],
+                },
+            },
         )
         assert created.status_code == 201, created.text
         link = created.json()["data"]
         base = f"{project}/links/{link['id']}"
         approved = await client.post(
-            f"{base}/decision", headers=s.headers,
+            f"{base}/decision",
+            headers=s.headers,
             json={"version": link["version"], "decision": "approve", "conditions": ["Limit use"]},
         )
         assert approved.status_code == 200, approved.text

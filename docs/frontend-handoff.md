@@ -496,15 +496,17 @@ The critic's check is its own turn in the same stream: its `turn.started`, tool 
 `turn.finished` records carry `role: "critic"` and their own `turn_id`. Group them under the
 answer they check, not as a turn of the assistant.
 
-With `QUESTION_READING=each` a question Run has one reader for each direction: `question_read_directions`
-runs several turns side by side in the same stream, each with `role: "reader"` and its own `turn_id`
-(the direction is in the `text` of its `turn.started`). Group them under that call, not as turns of
-the assistant. A Run of a question Workspace says how it reads in `environment.question_reading`
-(`one`, the default, or `each`); a Run opened before has none and is `one`.
+The literature survey of a question Workspace runs in the background from the first question on, and
+starts again for the question the assistant would recommend when that is another one; its searches,
+papers and findings are records of the study with `actor_label` `reader:<model>`, and
+`question.survey` closes it. `question_survey` in the stream is the assistant waiting for it: say
+that papers are being read.
 
 The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&stale=`) backs
 "Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
 `verification`, `limitation`, `stale`, `values` and `warnings`; `counts` covers every entry.
+A column meaning with a quote reads `unchecked`: code found the quote in `source.quote`, the
+assistant judged what it means. Show its `limitation` with it.
 
 ## Finish a Data or Question Workspace with a handoff
 
@@ -534,7 +536,7 @@ critique object:
 
 - each finding's `number`, `harm`, `stands` (how it stands, in words; the critic closes it) and
   `asks` (it still waits for an answer), over every reading of the review; its `check` (`support`, `chain`, `refutable`, `confounder`, `claim`, `measure`,
-  `feasible`, `other`, and two code counts: `missed_study`, `screening`), `severity`, `blocking`
+  `feasible`, `other`, and one code count: `screening`; `missed_study` in older records), `severity`, `blocking`
   (absent means true), `clear_when`, `evidence` (the ids it rests on), `by` (absent: the critic;
   `code`: a fact code counted) and `code` (what code's own check found). The first reading, of the
   open questions, is a `question.critique` with `early: true`; its points are points of this review;
@@ -938,7 +940,8 @@ the input document proposed. A study made before keeps its `design.review_starte
   design, the list, the comparison, the family and "why") is word for word the locked one.
 - `problems[]` with `blocking: false`, to show as notes: `SIZE_BEFORE_CORRECTION` (the size that
   matters was set before the data were corrected and may be in another unit),
-  `POPULATION_NOT_APPLIED` (a condition on the rows the plan does not apply) and
+  `POPULATION_NOT_APPLIED` (a condition on the rows the plan does not apply),
+  `SUBGROUP_INVALID` (a subgroup of more than 30 values gives no number) and
   `NO_STANDARD_ERROR` (rehearsal draws that gave no standard error; they are not misses).
 - Reading corrected data (`refresh`) answers 409 `INPUT_INCOMPLETE` when the values of the outcome
   changed and nothing says which one is the event now.
@@ -1001,7 +1004,9 @@ the input document proposed. A study made before keeps its `design.review_starte
   says why the person is asked (an approval that does not show they saw the check, a change since it, a Stop, or an
   assistant that did not start it) and how little that check may show; `next`
   no longer holds the name of a phase and is null more often.
-- `limitations[]` with `source: "data"` in `contents.json` also have `kind` and `columns`.
+- `limitations[]` with `source: "data"` in `contents.json` also have `kind` and `columns`. Two kinds
+  come from the other cleanings (`cleanings`, below) and name a `member`: `cleaning_changes_answer`
+  and `cleanings_not_all_compared`. `outcome_value_in_doubt` has the number without that value.
 
 ### Fewer stops in the Question Workspace
 
@@ -1017,10 +1022,28 @@ assistant's suggestion and say that a person may let it stand: it stays recorded
 
 The previews of `question_request_choose` and `question_request_handoff` hold `brief`, the card in
 plain words. Show that, and keep the rest of the preview (the package, the review, the run code)
-behind "see everything". `brief` of the choice: `question`, `why_it_matters`, `reason`, `weighed`
-`[{question, why_not}]`, `size`, `doubts_of_the_reviewer` and
-`limitations` below are `{count, first}`: how many, and the first three in words. `brief` of the
-handoff: `question`, `why_it_matters`, `expects` `[{statement, wrong_if, size}]`, `limitations`, and
+behind "see everything". `brief` of the choice: `question`, `answer_is_for` (what the person wants
+the answer for, in their words, or null: show it beside the question), `why_it_matters`, `reason`,
+`what_is_known` (absent until the literature survey ends; show it above the studies, in this order:
+`for_the_question` (the question it was made for), `beside_what_matters` (one or two sentences:
+whether to expect more or less than the difference that matters to them), `expect` (that
+difference as earlier studies make one expect it, in the outcome's own unit, with the middle
+study of four or more), `above_zero_means` (which group is higher when that difference is above
+zero: show it right under `expect`), `how_far_to_trust`,
+`settled`, `not_settled`, `you_could_add` (up to three papers nobody could open: offer to upload
+the PDF and add it with `POST …/question/documents` beside it); then `could_also_ask` `[{question, if_yes, if_no, not_checked?}]`
+(`not_checked`: nobody could look for an answer elsewhere, say so beside it) and
+`answered_already`; any of them may be absent), `closest_studies` (up to eight earlier studies, the
+closest first, each with up to two results and `read_at`, its address; or one sentence that says
+how far the search came), `weighed`
+`[{id, question, why_it_matters, why_not}]` (let the person take one of these instead with one tap: refuse the card,
+then `POST …/question/questions/{id}/choose`), `size`; `ideas_so_far` (drafts nobody took up yet: a person may follow one
+or write their own in the chat), `doubts_of_the_reviewer` and `limitations` below are
+`{count, first}`: how many, and the first three in words (ideas: the first ten). `brief` of the
+handoff: `question`, `expects` `[{statement, wrong_if, size}]`, `left_out` (columns of the chosen
+question no hypothesis covers: show it beside `expects` when it is not empty), `what_is_known` (as
+on the card of the choice, also on the card of `question_request_change`: a person who chose from
+the list reads there for the first time what earlier studies found), `limitations`, and
 `as_read`: lines that give when each column was measured and the size that matters, each beside the
 researcher's words the assistant read it from, so they can correct a misreading. The `settled` lines
 of a link's source end with the same.
@@ -1040,7 +1063,8 @@ changed", `rows_dropped` "rows removed", `cells_changed` "values changed". Each 
 `reason`, why the assistant proposes it.
 
 Accepting the Data package starts the assistant here, as it does in Design: do not ask the
-researcher to say "begin". `start_assistant: false` in the link's response leaves it idle. In Design
+researcher to say "begin". With no Run open yet, it starts when the Run does (`defer_checks: true`
+opens one without). `start_assistant: false` in the link's response leaves it idle until then. In Design
 the assistant also goes on by itself once the researcher saves their statement.
 
 ### The work goes on by itself
@@ -1123,7 +1147,8 @@ and its `preview.brief` holds `now`, `reason`, `if_you_agree` and `if_you_do_not
   label}`, `not_computed[]`), `result_sha256`, `check` (`status`: `passed`, `failed`, `mismatch`,
   `leak`; `problems[]`), `environment`, `seconds`, `at`.
 - A reading: `{design, member, part, key, item, level, reasons[], decision, why_no_conclusion}`.
-  `level` is `confirmation`, `exploration` (a lead: say so) or `not_usable`; `reasons` say why.
+  `level` is `confirmation`, `exploration` (the answer of these
+  rows, not checked on others: say so) or `not_usable`; `reasons` say why.
   A final check is an `exploration` when a second computation of it gave another answer; its
   numbers and conclusion stay. Planned checks that contradict it never move its level: the first
   page warns before the number.
@@ -1158,6 +1183,25 @@ and its `preview.brief` holds `now`, `reason`, `if_you_agree` and `if_you_do_not
     `alpha` (only when the plan's level is not 0.05: `low` to `high` is the 1 - `alpha` interval),
     `units`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
     the margin could exist on these rows, so show no power for a gain.
+  - `cleanings`: by design id, the locked code run on the other reasonable ways to clean the data,
+    after the main number was in; also `cleanings` of `GET /execution`, there with `status`
+    (`running`, `done`, `interrupted`) and `failure`. `{possible, run, same_table, failed[],
+    not_run, choices[], across, results[]}`: the first counts add up to `possible`, the way used among
+    them (`same_table`: another way gave the plan the very same table). `results[]`: `result`,
+    `label`, `estimate` (the way used), `lowest`, `highest`, `with_a_number`, `no_number` (ways that
+    did not fail and gave this result no number the plan's rule can read), `same_answer`,
+    `other_answer[]` (`changed[]`, `estimate`, `low`, `high`, `says`), `moved_most_by` (`choice`,
+    `by`, or null). `why_not` in their place says why there is no comparison. Show it as a check of
+    how far the answer holds: `lowest` to `highest` is no confidence interval, no way is the best
+    one, and the answer stays that of `results[]`. `across`: the main answer is also adjusted for
+    the study's other hypotheses, which this check leaves out: say so beside it. `doubted[]`, when
+    the outcome holds values nobody could say are real: `values` (in words) and `results[]`
+    (`result`, `label`, `estimate` with them, `without`, `low`, `high`, `same_answer`), or `why`
+    there is none. Show `same_answer: false` beside the main number.
+  - `results[].subgroups[]`, only where the plan declared one: `column`, `levels[]` (`level`, `n`,
+    `estimate`, `low`, `high`, or `why`), `p`, `p_adjusted`, `blank` (rows in no level), `why` (not
+    tested). Whether levels differ is read from `p_adjusted` alone. `column: "blank cells"` is the
+    platform's own split by whether a value the models read was blank, not a declared subgroup.
   - `coverage.runs[]` lists each locked run slot with `member`, `part`, `status` (`not_run`,
     `running`, `interrupted`, `failed`, `finished`), and `record_seq` for its Study Record
     entry. `scope_rows` is the size of the run's development or sealed partition before
@@ -1168,7 +1212,8 @@ and its `preview.brief` holds `now`, `reason`, `if_you_agree` and `if_you_do_not
   - `figures[]` and `tables[]`: each one the plan promised, `{design, id, key, title, state,
     rows[], references[]}` or `{state: not_delivered, why, detail}`. `key` says how to draw it
     (`flow`, `effect`, `folds`, `configs`, `robustness`, `pr_curve`, `roc_curve`, `calibration`,
-    `decision_curve`, `residuals`, `forecast`, `groups`, `describe`, `balance`, `clusters`);
+    `decision_curve`, `residuals`, `forecast`, `groups`, `describe`, `balance`, `clusters`,
+    `subgroups`, whose rows also carry `result` and `label`, the comparison they are of);
     every row carries `part` (`development`, `sealed`). `references[]` are lines to draw (zero,
     the smallest difference, the share of cases, the diagonal). Counts are aggregates over at
     least the disclosure minimum; a smaller count is null.

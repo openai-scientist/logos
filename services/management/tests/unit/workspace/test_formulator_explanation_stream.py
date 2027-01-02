@@ -20,7 +20,6 @@ def _sse(*pieces: str, error: bool = False) -> httpx.Response:
     return httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
 
 
-
 MODEL = formulator.Model("http://gateway/v1", "key-123", "m", uuid4(), uuid4())
 ROWS = [{"cls": 1, "alcohol": 13.7}, {"cls": 2, "alcohol": 12.3}]
 

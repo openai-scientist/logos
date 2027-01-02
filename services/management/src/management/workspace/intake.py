@@ -56,6 +56,16 @@ async def check_documents(db: AsyncSession, project_id: UUID, intake: dict) -> N
             raise APIError(409, "DOCUMENT_CHANGED", "An approved document changed")
 
 
+async def gone(db: AsyncSession, project_id: UUID, intake: dict) -> list[dict]:
+    """The chosen documents that were removed or changed since."""
+    out = []
+    for item in intake["documents"]:
+        file = await db.get(ProjectFile, UUID(item["file_id"]))
+        if file is None or file.project_id != project_id or file.sha256 != item["sha256"]:
+            out.append(item)
+    return out
+
+
 async def current(db: AsyncSession, workspace: Workspace) -> runs.Run | None:
     if workspace.kind != "question":
         return None

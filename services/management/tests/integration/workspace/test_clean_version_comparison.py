@@ -27,8 +27,13 @@ async def test_read_finished_version_comparison(harness):
         old = await start()
         await _verified(harness, client, s, ws)
         revision = await _step(
-            client, s, ws, await latest_revision(harness, ws),
-            kind="clip", columns=["age"], params={"upper": 70},
+            client,
+            s,
+            ws,
+            await latest_revision(harness, ws),
+            kind="clip",
+            columns=["age"],
+            params={"upper": 70},
         )
         await _approve(client, s, ws, revision)
         await _verified(harness, client, s, ws)

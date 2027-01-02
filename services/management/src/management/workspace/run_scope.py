@@ -1,5 +1,6 @@
 """Select live work or an explicitly requested read-only studio snapshot."""
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from uuid import UUID
 
@@ -36,15 +37,31 @@ def run_key(workspace_id: UUID) -> tuple[UUID, str | None]:
     return workspace_id, scope[1] if scope and scope[0] == workspace_id else None
 
 
+@contextmanager
+def in_run(workspace_id: UUID, run_id: str | None):
+    """Read and write as the Run ``run_id`` of the Workspace; None: outside any Run, where what
+    comes from another Workspace, and what a model already cost, is recorded."""
+    token = requested_run.set((workspace_id, run_id) if run_id else None)
+    try:
+        yield
+    finally:
+        requested_run.reset(token)
+
+
 async def finished_run(db: AsyncSession, workspace_id: UUID, run_id: str) -> bool:
-    return await db.scalar(
-        select(StudyRecord.id).where(
-            StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_kind == "workspace.run",
-            StudyRecord.object_id == run_id,
-            StudyRecord.kind == "run.finished",
-        ).execution_options(include_all_runs=True)
-    ) is not None
+    return (
+        await db.scalar(
+            select(StudyRecord.id)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.object_kind == "workspace.run",
+                StudyRecord.object_id == run_id,
+                StudyRecord.kind == "run.finished",
+            )
+            .execution_options(include_all_runs=True)
+        )
+        is not None
+    )
 
 
 async def ensure_runs_it(
@@ -84,7 +101,9 @@ async def _select_start(
     reading = studio_read.get() == requested and (not for_write or asking_after.get() == requested)
     if explicit and reading:
         start = await db.scalar(
-            select(StudyRecord).execution_options(include_all_runs=True).where(
+            select(StudyRecord)
+            .execution_options(include_all_runs=True)
+            .where(
                 StudyRecord.workspace_id == workspace_id,
                 StudyRecord.object_kind == "workspace.run",
                 StudyRecord.object_id == explicit,
@@ -160,11 +179,14 @@ def _scope_records(state) -> None:
         return
     workspace_id, run_id = requested
     if run_id:
+
         def predicate(row):
             return or_(row.workspace_id != workspace_id, row.run_id == run_id)
     else:
+
         def predicate(row):
             return or_(row.workspace_id != workspace_id, row.run_id.is_(None))
+
     state.statement = state.statement.options(
         with_loader_criteria(StudyRecord, predicate, include_aliases=True)
     )

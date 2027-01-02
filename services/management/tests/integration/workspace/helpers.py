@@ -11,7 +11,7 @@ from uuid import UUID
 from agents.testing import ScriptedModel, function_call
 from httpx import AsyncClient
 from logos_agent import Result, tool
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from management.workspace import objects
 from management.workspace.models import StudyRecord, Workspace
@@ -153,6 +153,9 @@ async def open_run(client, s, workspace_id: str, title="Study") -> str:
         run = await start_run(
             db, app_state, row, actor_user_id=UUID(s.session["user"]["id"]), title=title
         )
+        if db.get_bind().dialect.name == "postgresql":
+            # the Study Record is only added to there: this stands in for work done in the Run
+            await db.execute(text("SET LOCAL session_replication_role = replica"))
         await db.execute(
             update(StudyRecord)
             .where(StudyRecord.workspace_id == row.id, StudyRecord.run_id.is_(None),

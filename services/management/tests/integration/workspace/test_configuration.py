@@ -7,9 +7,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID
 
-from management.workspace.models import Workspace
 from management.workspace.question.agent import question_toolkit
-from management.workspace.question.critic import _BlindNotes
 from management.workspace.turns import WorkspaceContext
 from tests.helpers.harness import Harness
 from tests.helpers.projects import add_member
@@ -135,15 +133,6 @@ async def test_a_run_keeps_the_sources_and_years_it_opened_with(harness: Harness
         assert literature.years[-2:] == [first_year + 2, first_year]
         await tools["question_search_literature"](dois=["10.1/open"])
         assert literature.only[-1] == {"arxiv"}
-        # the reviewer is held to the same sources
-        async with harness.factory() as db:
-            from management.workspace.question import store as question_store
-
-            record = await question_store.load(db, await db.get(Workspace, UUID(ws["id"])))
-        blind = _BlindNotes(record, "test").tools(harness.app.state, UUID(ws["id"]))
-        await {t.name: t.fn for t in blind}["critic_search_literature"](["grades"])
-        assert literature.sources[-1] == {"grades": {"arxiv"}}
-
         ended = await client.post(
             f"{s.base}/{ws['id']}/runs/{run['id']}/finish", headers=s.headers,
             json={"status": "stopped", "reason": "other sources"},

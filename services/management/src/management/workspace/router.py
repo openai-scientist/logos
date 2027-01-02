@@ -3,6 +3,7 @@ one live event stream each."""
 
 import asyncio
 import json
+from datetime import date
 from typing import Any, Literal
 from uuid import UUID
 
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import require_project_access
+from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import (
@@ -28,6 +29,7 @@ from management.datasets import personal_columns
 from management.db.session import get_db
 from management.workspace import (
     ask,
+    assignment,
     continuity,
     every_kind,  # noqa: F401 - the application is where the kinds are put together
     exposure,
@@ -57,6 +59,7 @@ from management.workspace.models import (
 from management.workspace.phases_routes import results_router
 from management.workspace.phases_routes import router as phases_router
 from management.workspace.question.routes import router as question_router
+from management.workspace.question.survey import surveys_of
 from management.workspace.record import (
     append_record,
     hub_of,
@@ -117,6 +120,15 @@ class WorkspaceItem(BaseModel):
     kind: str
     name: str
     last_seq: int
+    assignee_user_id: UUID | None = Field(
+        default=None, description="The member the Project Manager gave this Workspace to"
+    )
+    due: date | None = Field(default=None, description="When the member's work is due")
+
+
+class WorkspaceAssign(BaseModel):
+    assignee_user_id: UUID | None = Field(description="The member, or null to take it back")
+    due: date | None = None
 
 
 class ExternalSource(BaseModel):
@@ -258,10 +270,13 @@ class Graph(BaseModel):
     requests: list[GraphRequest]
 
 
-def workspace_item(row: Workspace) -> WorkspaceItem:
+def workspace_item(row: Workspace, given: dict[str, Any] | None = None) -> WorkspaceItem:
+    """``given``: the assignment the Workspace stands under, if any (``assignment.assigned``)."""
+    given = given or {}
     return WorkspaceItem(
-        id=row.id, project_id=row.project_id, kind=row.kind, name=row.name, last_seq=row.last_seq
-    )
+        id=row.id, project_id=row.project_id, kind=row.kind, name=row.name, last_seq=row.last_seq,
+        assignee_user_id=given.get("assignee_user_id"), due=given.get("due"),
+    )  # fmt: skip
 
 
 def session_item(row: AgentSession, status: str | None = None) -> SessionItem:
@@ -353,10 +368,40 @@ async def list_workspaces(
 ) -> ApiResponse[list[WorkspaceItem]]:
     await require_project_access(db, principal, project_id)
     rows = await db.scalars(
-        select(Workspace).where(Workspace.project_id == project_id)
+        select(Workspace)
+        .where(Workspace.project_id == project_id)
         .order_by(Workspace.created_at, Workspace.id)
     )
-    return ok([workspace_item(row) for row in rows])
+    given = await assignment.assigned(db, project_id)
+    return ok([workspace_item(row, given.get(row.id)) for row in rows])
+
+
+@router.put(
+    "/{project_id}/workspaces/{workspace_id}/assignee", response_model=ApiResponse[WorkspaceItem]
+)
+async def assign_workspace(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: WorkspaceAssign,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[WorkspaceItem]:
+    """The Project Manager gives the Workspace, and the dataset it studies, to the member who runs
+    it. A new assignment replaces the last one. The member is told."""
+    project, _ = await require_project_access(db, principal, project_id, manage=True)
+    ensure_writable_project(project)
+    row = await workspace_in(db, project_id, workspace_id)
+    await db.commit()
+    async with study_writes(request.app.state, workspace_id) as writes:
+        given = await assignment.assign(
+            writes,
+            row,
+            assignee_user_id=body.assignee_user_id,
+            due=body.due,
+            actor_user_id=principal.user.id,
+        )
+    return ok(workspace_item(row, given))
 
 
 @router.get(
@@ -612,8 +657,12 @@ async def send_turn(
     await ensure_turn_allowed(request.app.state, db, project_id)
     await agent_model(request.app.state, workspace.id, Role(session.role))
     session = await set_running(
-        request.app.state, workspace_id, session.id, waiting=False,
-        run_actor=principal.user.id, run_title=body.text,
+        request.app.state,
+        workspace_id,
+        session.id,
+        waiting=False,
+        run_actor=principal.user.id,
+        run_title=body.text,
     )
     try:
         runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
@@ -918,16 +967,18 @@ async def cancel_turn(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
-    """Cancel the running turn, and the review of the work the platform runs beside it. A tool
-    already running finishes and its result is dropped; the answer comes once both have ended."""
+    """Cancel the running turn, and the review and the literature survey the platform runs beside
+    it. A tool already running finishes and its result is dropped; one that waits for that work
+    ends with it, so all are stopped together. The answer comes once they have ended."""
     await writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
     await db.commit()
-    stopped = await turns_of(request.app.state).cancel(session.id)
+    state = request.app.state
+    ends = [turns_of(state).cancel(session.id)]
     if session.role != Role.TUTOR:  # a question to the tutor is no work of the study
-        stopped |= await background_of(request.app.state).stop(workspace_id)
-    if not stopped:
+        ends += [beside.stop(workspace_id) for beside in (background_of(state), surveys_of(state))]
+    if not any(await asyncio.gather(*ends)):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running")
     await db.refresh(session)
     return ok(session_item(session))
