@@ -189,10 +189,11 @@ PURPOSE = {
     "add, agree or disagree. Tell what was found: what it means and what weakens it are for the "
     "Discussion and the Limitations. Usually 700 to 1,500 words.",
     "Discussion": "Open with the answer to the question in plain words. Then what explains it and "
-    "what is surprising in it; how the results compare with the kept papers and why they "
-    "may differ; each rival explanation and whether the study can tell it apart; what the size "
-    "means for the decision the question serves; what would settle what remains. This is where "
-    "the paper thinks: argue, do not list. Usually 900 to 1,600 words.",
+    "what is surprising in it; how the results compare with the kept papers, and with the "
+    "size they made one expect where the facts give it, and why they may differ; each rival "
+    "explanation and whether the study can tell it apart; what the size means for the decision the "
+    "question serves; what would settle what remains. This is where the paper "
+    "thinks: argue, do not list. Usually 900 to 1,600 words.",
     "Limitations": "The few limitations that change how the claim is read, the weightiest first, "
     "a paragraph each, opening on the threat itself: how it would work in these data, which way it "
     "would move the estimate, what in the study speaks for or against it, and what is left for the "

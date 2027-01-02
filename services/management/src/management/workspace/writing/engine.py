@@ -46,7 +46,7 @@ from management.workspace.turns import (
     ensure_turn_allowed,
 )
 from management.workspace.waiting import Stand
-from management.workspace.writing import service
+from management.workspace.writing import host, service
 
 Json = dict[str, Any]
 logger = logging.getLogger("management.workspace.writing")
@@ -62,7 +62,7 @@ _tasks: dict[str, asyncio.Task | None] = {}
 
 
 def held(app_state) -> set[str]:
-    return set(_tasks)
+    return set(_tasks) | host.held()
 
 
 async def settle() -> None:
@@ -201,6 +201,8 @@ def _launch(app_state, workspace_id: UUID, user_id: UUID, job: Json) -> None:
 async def restarted(app_state, workspace: Workspace, rows: list[StudyRecord]) -> None:
     """Go on, once, with the writing a restart of the server cut off."""
     last = next((r for r in reversed(rows) if r.kind == service.STARTED), None)
+    if last is not None and last.payload["work"] == host.MANUSCRIPT:
+        return await host.go_on(app_state, workspace, last.actor_user_id, last.payload)
     if last is None or last.payload.get("again"):
         return
     job = {**last.payload, "job_id": str(uuid4()), "again": True}
@@ -813,6 +815,15 @@ def _section(said: str, sections: Mapping[str, str]) -> str | None:
 async def stands(app_state, db: AsyncSession, workspace: Workspace) -> Stand | None:
     """Who the paper waits for."""
     state = await service.state_of(db, workspace)
+    if state["running"] is not None and state["running"]["work"] == host.MANUSCRIPT:
+        paper = await host.view(app_state, db, workspace)
+        if paper["question"] is not None:
+            return Stand(
+                "you", "answer what the paper asks you", next="the writing goes on",
+                answer=[{"by": "screen", "workspace_id": str(workspace.id), "title": "Paper"}],
+            )  # fmt: skip
+        now = next((s["label"] for s in paper["steps"] if s["key"] == paper["step"]), None)
+        return Stand("me", "I am writing the paper", why=now and f"The step now: {now}")
     if state["running"] is not None:
         now = state["steps"][-1]["title"] if state["steps"] else None
         return Stand("me", "I am writing the paper", why=now and f"The last step done: {now}")

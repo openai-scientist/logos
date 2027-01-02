@@ -587,7 +587,8 @@ def _turned(part: str, c: Json) -> bool:
         rf"\b(?P<by>{word})\s+by\b",
         re.IGNORECASE,
     )
-    names = re.match(r"(?:As a lead only: )?(.+?) is \w+ than (.+?)(?: by |;|\.|$)",
+    names = re.match(r"(?:(?:As a lead only|In these rows): )?"
+                     r"(.+?) is \w+ than (.+?)(?: by |;|\.|$)",
                      str(c.get("plan_says") or ""))  # fmt: skip
     for m in said.finditer(bare):
         before, at = part[: m.start()], m.start(m.lastgroup)

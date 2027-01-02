@@ -7,6 +7,7 @@ names the package it rests on, by object, version and hash."""
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -52,10 +53,14 @@ async def package_at(db: AsyncSession, project_id: UUID, object_id: str, version
     files = data["files"]
     sums = files.get("SHA256SUMS", "")
     listed = dict(line.split(maxsplit=1)[::-1] for line in sums.splitlines() if line.strip())
-    # products.json too: it says which data the package rests on, and so what may be read of it
+    # every file, as any of them may be read from here on: a changed result is no result
+    binary = set(data.get("binary") or [])
+    held = {"contents.json": "", "products.json": "", **files}
     if _sha256(sums) != data.get("sha256") or any(
-        listed.get(name) != _sha256(files.get(name, ""))
-        for name in ("contents.json", "products.json")
+        listed.get(name)
+        != (hashlib.sha256(base64.b64decode(body)).hexdigest() if name in binary else _sha256(body))
+        for name, body in held.items()
+        if name != "SHA256SUMS"
     ):
         raise APIError(
             409, "PRODUCT_INTEGRITY",
@@ -237,6 +242,23 @@ def ensure_usable(package: Json) -> None:
             f"personal ({', '.join(package['personal'])}), so no model is sent them. Clear the "
             "columns in the dataset's personal-columns setting, or link a package without them",
         )  # fmt: skip
+
+
+async def still_usable(db: AsyncSession, project_id: UUID, source: Json) -> None:
+    """Refused before a paper that waited goes on: what it is written from may have been withdrawn,
+    or a column of it marked as personal, since a model last read it."""
+    for ref in [source.get("package") or {}, *((source.get("studies") or {}).get("studies") or [])]:
+        if not ref.get("object_id"):
+            continue
+        package = await package_at(
+            db, UUID(str(ref.get("project_id") or project_id)), ref["object_id"], ref["version"]
+        )
+        ensure_usable(package)
+        if "withheld" in ref and (new := set(package["withheld"]) - set(ref["withheld"] or [])):
+            raise APIError(
+                409, "PERSONAL_COLUMN", "This paper was begun before these columns were marked as "
+                f"personal: {', '.join(sorted(new))}. Start it again, without them",
+            )  # fmt: skip
 
 
 async def run_binding(

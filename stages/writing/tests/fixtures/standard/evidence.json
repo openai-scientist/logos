@@ -1,0 +1,641 @@
+{
+  "cards": [
+    {
+      "card_id": "card-p-893dc5ee786f",
+      "title": "Predicting University Student Dropout Using Logistic Regression: Comparing Enrollment and Semester-Based Models",
+      "paper_id": "p-893dc5ee786f",
+      "year": 2026,
+      "venue": "Applied and Computational Engineering",
+      "doi": "10.54254/2755-2721/2026.ast37155",
+      "url": "https://doi.org/10.54254/2755-2721/2026.ast37155",
+      "data": "An 80/20 stratified train/test split was used to evaluate three logistic regression models based upon 3,630 resolved outcomes, where 1,421 were designated as Dropout and 2,209 as Graduate. Model E included all enrolment variables. First-semester academic records were added to Model S1. Second-semester academic records were added to Model S2.",
+      "metrics": null,
+      "findings": "The receiver operating characteristic curve (ROC-AUC) values were 0.836, 0.917 and 0.935, respectively. The Brier scores were 0.155, 0.099 and 0.080, respectively.",
+      "limitations": "As exact dropout timestamps are unavailable, semester-based models are treated as post facto.",
+      "abstract": "A substantial body of academic research has examined the determinants of undergraduate attrition and premature program departure. This study investigates whether logistic regression could identify students who discontinued their programs compared to those who graduated. An 80/20 stratified train/test split was used to evaluate three logistic regression models based upon 3,630 resolved outcomes, where 1,421 were designated as Dropout and 2,209 as Graduate. Model E included all enrolment variables. First-semester academic records were added to Model S1. Second-semester academic records were added to Model S2. The receiver operating characteristic curve (ROC-AUC) values were 0.836, 0.917 and 0.935, respectively. The Brier scores were 0.155, 0.099 and 0.080, respectively. Older age, male gender, and debtor status were positively related to dropout odds. As exact dropout timestamps are unavailable, semester-based models are treated as post facto. These results support targeted assistance to students experiencing difficulty rather than inferring causality.",
+      "quotes": {
+        "data": [
+          "An 80/20 stratified train/test split was used to evaluate three logistic regression models based upon 3,630 resolved outcomes, where 1,421 were designated as Dropout and 2,209 as Graduate.",
+          "Model E included all enrolment variables.",
+          "First-semester academic records were added to Model S1.",
+          "Second-semester academic records were added to Model S2."
+        ],
+        "findings": [
+          "The receiver operating characteristic curve (ROC-AUC) values were 0.836, 0.917 and 0.935, respectively.",
+          "The Brier scores were 0.155, 0.099 and 0.080, respectively."
+        ],
+        "limitations": [
+          "As exact dropout timestamps are unavailable, semester-based models are treated as post facto."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1",
+        "H6"
+      ]
+    },
+    {
+      "card_id": "card-p-22cf5cf63c7b",
+      "title": "Prediksi Dropout Mahasiswa: Early-Warning Berbasis Enrollment dengan Machine Learning",
+      "paper_id": "p-22cf5cf63c7b",
+      "year": 2025,
+      "venue": "JURNAL FASILKOM",
+      "doi": "10.37859/jf.v15i3.10714",
+      "url": "https://doi.org/10.37859/jf.v15i3.10714",
+      "data": "Using the public dataset “Predict Students’ Dropout and Academic Success” (n = 4,424), the original three-class outcome (Dropout, Enrolled, Graduate) is simplified into a binary target, with dropout treated as the positive class. Two feature scenarios are evaluated: (1) enrollment-only for pre-entry screening and (2) enrollment plus first-semester indicators to update risk scores.",
+      "metrics": "Model performance is assessed using accuracy, precision/recall/F1score for the dropout class, balanced accuracy, and ROC-AUC.",
+      "findings": "Under the enrollment-only setting, Logistic Regression achieves the best early-warning performance (recall = 0.697; F1 score = 0.651). After incorporating first-semester features, performance improves (recall = 0.792; F1score = 0.779).",
+      "limitations": null,
+      "abstract": "Dropout among university students remains a major challenge in higher education because it affects study continuity, institutional performance, and the efficiency of academic service planning. This study develops a machine learning–based Early Warning System (EWS) that leverages data available at enrollment and is updated after the first semester. Using the public dataset “Predict Students’ Dropout and Academic Success” (n = 4,424), the original three-class outcome (Dropout, Enrolled, Graduate) is simplified into a binary target, with dropout treated as the positive class. Two feature scenarios are evaluated: (1) enrollment-only for pre-entry screening and (2) enrollment plus first-semester indicators to update risk scores. Three models are compared: class-balanced Logistic Regression, class-balanced Random Forest, and Gradient Boosting. Model performance is assessed using accuracy, precision/recall/F1score for the dropout class, balanced accuracy, and ROC-AUC. Under the enrollment-only setting, Logistic Regression achieves the best early-warning performance (recall = 0.697; F1 score = 0.651). After incorporating first-semester features, performance improves (recall = 0.792; F1score = 0.779). Beyond model comparison, this study adds an operational perspective through confusion-matrix simulation and probability-threshold analysis to balance missed at-risk cases and follow-up workload.",
+      "quotes": {
+        "data": [
+          "Using the public dataset “Predict Students’ Dropout and Academic Success” (n = 4,424), the original three-class outcome (Dropout, Enrolled, Graduate) is simplified into a binary target, with dropout treated as the positive class.",
+          "Two feature scenarios are evaluated: (1) enrollment-only for pre-entry screening and (2) enrollment plus first-semester indicators to update risk scores."
+        ],
+        "metrics": [
+          "Model performance is assessed using accuracy, precision/recall/F1score for the dropout class, balanced accuracy, and ROC-AUC."
+        ],
+        "findings": [
+          "Under the enrollment-only setting, Logistic Regression achieves the best early-warning performance (recall = 0.697; F1 score = 0.651).",
+          "After incorporating first-semester features, performance improves (recall = 0.792; F1score = 0.779)."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1",
+        "H4"
+      ]
+    },
+    {
+      "card_id": "card-p-5620a063540c",
+      "title": "Course-Disjoint Evaluation and Capacity-Aware Triage for Student Dropout Risk Prediction",
+      "paper_id": "p-5620a063540c",
+      "year": 2026,
+      "venue": null,
+      "doi": "10.47738/jads.v7i3.1419",
+      "url": "https://doi.org/10.47738/jads.v7i3.1419",
+      "data": "Using a benchmark higher-education dataset (N=4,424; 34 predictors; three classes: Dropout, Enrolled, Graduate) with 17 Course groups, phased prediction is implemented to reflect increasing evidence availability: S0 (pre-enrollment), S1 (plus semester-1 academic evidence), and S2 (plus semester-2 academic evidence).",
+      "metrics": "Discrimination is reported with Macro-F1 and Balanced Accuracy, while probability quality is evaluated using LogLoss, Brier score, expected calibration error, maximum calibration error, and reliability diagrams.",
+      "findings": "Results show consistent performance drops under course-disjoint validation, confirming a non-trivial generalization gap. Calibration shows phase-specific trade-offs between likelihood-based and worst-case calibration metrics, while risk bands yield high-precision triage under limited capacity, and abstention improves decision quality at reduced coverage.",
+      "limitations": null,
+      "abstract": "Early-warning systems for student dropout prevention require evaluation protocols and outputs that remain reliable when applied across heterogeneous academic contexts. This study quantifies how conventional random splits can overestimate performance when models are expected to generalize across different courses and proposes a decision-support layer that translates predicted risk into capacity-aware intervention policies. Using a benchmark higher-education dataset (N=4,424; 34 predictors; three classes: Dropout, Enrolled, Graduate) with 17 Course groups, phased prediction is implemented to reflect increasing evidence availability: S0 (pre-enrollment), S1 (plus semester-1 academic evidence), and S2 (plus semester-2 academic evidence). Baseline results are replicated with leakage-safe preprocessing (imputation, one-hot encoding, scaling) and Synthetic Minority Over-sampling Technique (SMOTE) applied strictly within training folds, comparing multinomial logistic regression, random forest, and tree-based boosting models. Deployment-oriented performance is assessed using StratifiedGroupKFold by Course to enforce course-disjoint testing. Discrimination is reported with Macro-F1 and Balanced Accuracy, while probability quality is evaluated using LogLoss, Brier score, expected calibration error, maximum calibration error, and reliability diagrams. Calibrated probabilities are translated into capacity-aware risk bands (Top-k% triage), selective prediction is evaluated via abstention to defer low-confidence cases, and split conformal prediction sets are optionally reported for multiclass uncertainty communication. Results show consistent performance drops under course-disjoint validation, confirming a non-trivial generalization gap. Error decomposition indicates that Enrolled is the most ambiguous class and exhibits phase-dependent confusion toward both terminal outcomes. Calibration shows phase-specific trade-offs between likelihood-based and worst-case calibration metrics, while risk bands yield high-precision triage under limited capacity, and abstention improves decision quality at reduced coverage. Overall, the study provides a deployment-oriented evaluation and decision-support workflow for translating dropout risk models into actionable capacity planning.",
+      "quotes": {
+        "data": [
+          "Using a benchmark higher-education dataset (N=4,424; 34 predictors; three classes: Dropout, Enrolled, Graduate) with 17 Course groups, phased prediction is implemented to reflect increasing evidence availability: S0 (pre-enrollment), S1 (plus semester-1 academic evidence), and S2 (plus semester-2 academic evidence)."
+        ],
+        "metrics": [
+          "Discrimination is reported with Macro-F1 and Balanced Accuracy, while probability quality is evaluated using LogLoss, Brier score, expected calibration error, maximum calibration error, and reliability diagrams."
+        ],
+        "findings": [
+          "Results show consistent performance drops under course-disjoint validation, confirming a non-trivial generalization gap.",
+          "Calibration shows phase-specific trade-offs between likelihood-based and worst-case calibration metrics, while risk bands yield high-precision triage under limited capacity, and abstention improves decision quality at reduced coverage."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1"
+      ]
+    },
+    {
+      "card_id": "card-p-15340c835d87",
+      "title": "Multi-Class Phased Prediction of Academic Performance and Dropout in Higher Education",
+      "paper_id": "p-15340c835d87",
+      "year": 2023,
+      "venue": null,
+      "doi": "10.3390/app13084702",
+      "url": "https://doi.org/10.3390/app13084702",
+      "data": "The models are built on data of undergraduate students from a Polytechnic University in Portugal, enrolled between 2009 and 2017, comprising academic, social–demographic, and macroeconomic information at three different phases during the first academic year of the students.",
+      "metrics": null,
+      "findings": "Results show that the best models use Random Forest, either incorporating strategies to deal with the imbalanced nature of the data or using such strategies at the data level. The best results are obtained at the end of the first semester, when some information about the academic performance after enrollment is already available.",
+      "limitations": null,
+      "abstract": "The application of intelligent systems in the higher education sector is an active field of research, powered by the abundance of available data and by the urgency to define effective, data-driven strategies to overcome students’ dropout and improve students’ academic performance. This work applies machine learning techniques to develop prediction models that can contribute to the early detection of students at risk of dropping out or not finishing their degree in due time. It also evaluates the best moment for performing the prediction along the student’s enrollment year. The models are built on data of undergraduate students from a Polytechnic University in Portugal, enrolled between 2009 and 2017, comprising academic, social–demographic, and macroeconomic information at three different phases during the first academic year of the students. Five machine learning algorithms are used to train prediction models at each phase, and the most relevant features for the top performing models are identified. Results show that the best models use Random Forest, either incorporating strategies to deal with the imbalanced nature of the data or using such strategies at the data level. The best results are obtained at the end of the first semester, when some information about the academic performance after enrollment is already available. The overall results compare fairly with some similar works that address the early prediction of students’ dropout or academic performance.",
+      "quotes": {
+        "data": [
+          "The models are built on data of undergraduate students from a Polytechnic University in Portugal, enrolled between 2009 and 2017, comprising academic, social–demographic, and macroeconomic information at three different phases during the first academic year of the students."
+        ],
+        "findings": [
+          "Results show that the best models use Random Forest, either incorporating strategies to deal with the imbalanced nature of the data or using such strategies at the data level.",
+          "The best results are obtained at the end of the first semester, when some information about the academic performance after enrollment is already available."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1"
+      ]
+    },
+    {
+      "card_id": "card-p-90044fb7e6e9",
+      "title": "Explainable Machine Learning for Predicting Student Dropout and Academic Success Using XGBoost and SHAP",
+      "paper_id": "p-90044fb7e6e9",
+      "year": 2026,
+      "venue": null,
+      "doi": "10.33650/jeecom.v8i1.16978",
+      "url": "https://doi.org/10.33650/jeecom.v8i1.16978",
+      "data": "Logistic Regression, Random Forest, and Extreme Gradient Boosting (XGBoost) were compared using a stratified 80:20 hold-out design.",
+      "metrics": null,
+      "findings": "Random Forest achieved the highest overall accuracy of 77.18%, whereas the optimized XGBoost model produced the highest macro recall of 69.58% and macro F1-score of 70.08%. XGBoost improved recall for the minority Enrolled class to 46.54%, compared with 38.36% for Random Forest and 33.33% for Logistic Regression.",
+      "limitations": null,
+      "abstract": "Student dropout is a persistent challenge in higher education, and predictive models can support early identification of students who may require academic or financial intervention. This study develops an explainable multiclass machine learning approach to predict three academic outcomes—Dropout, Enrolled, and Graduate—using the public Predict Students' Dropout and Academic Success dataset containing 4,424 student records. Logistic Regression, Random Forest, and Extreme Gradient Boosting (XGBoost) were compared using a stratified 80:20 hold-out design. XGBoost hyperparameters were optimized through randomized search with five-fold stratified cross-validation, and SHapley Additive exPlanations (SHAP) were used to interpret global and class-specific predictions. Random Forest achieved the highest overall accuracy of 77.18%, whereas the optimized XGBoost model produced the highest macro recall of 69.58% and macro F1-score of 70.08%. XGBoost improved recall for the minority Enrolled class to 46.54%, compared with 38.36% for Random Forest and 33.33% for Logistic Regression. SHAP analysis identified the number of curricular units approved in the second and first semesters, tuition-fee status, course, second-semester grade, and age at enrollment among the most influential predictors. Low academic progression and unpaid tuition status contributed strongly toward Dropout predictions, while stronger academic progression shifted predictions toward Graduate. These findings show that explainability complements predictive performance by revealing actionable patterns behind multiclass student-outcome predictions.Student dropout is a persistent challenge in higher education, and predictive models can support early identification of students who may require academic or financial intervention. This study develops an explainable multiclass machine learning approach to predict three academic outcomes—Dropout, Enrolled, and Graduate—using the public Predict Students' Dropout and Academic Success dataset containing 4,424 student records. Logistic Regression, Random Forest, and Extreme Gradient Boosting (XGBoost) were compared using a stratified 80:20 hold-out design. XGBoost hyperparameters were optimized through randomized search with five-fold stratified cross-validation, and SHapley Additive exPlanations (SHAP) were used to interpret global and class-specific predictions. Random Forest achieved the highest overall accuracy of 77.18%, whereas the optimized XGBoost model produced the highest macro recall of 69.58% and macro F1-score of 70.08%. XGBoost improved recall for the minority Enrolled class to 46.54%, compared with 38.36% for Random Forest and 33.33% for Logistic Regression. SHAP analysis identified the number of curricular units approved in the second and first semesters, tuition-fee status, course, second-semester grade, and age at enrollment among the most influential predictors. Low academic progression and unpaid tuition status contributed strongly toward Dropout predictions, while stronger academic progression shifted predictions toward Graduate. These findings show that explainability complements predictive performance by revealing actionable patterns behind multiclass student-outcome predictions.",
+      "quotes": {
+        "data": [
+          "Logistic Regression, Random Forest, and Extreme Gradient Boosting (XGBoost) were compared using a stratified 80:20 hold-out design."
+        ],
+        "findings": [
+          "Random Forest achieved the highest overall accuracy of 77.18%, whereas the optimized XGBoost model produced the highest macro recall of 69.58% and macro F1-score of 70.08%.",
+          "XGBoost improved recall for the minority Enrolled class to 46.54%, compared with 38.36% for Random Forest and 33.33% for Logistic Regression."
+        ]
+      },
+      "hypothesis_ids": [
+        "H4"
+      ]
+    },
+    {
+      "card_id": "card-p-f63f6be04e54",
+      "title": "Predicting Dropout Using High School and First-semester Academic Achievement Measures",
+      "paper_id": "p-f63f6be04e54",
+      "year": 2019,
+      "venue": null,
+      "doi": "10.1109/iceta48886.2019.9040158",
+      "url": "https://doi.org/10.1109/iceta48886.2019.9040158",
+      "data": "We use data of 10,196 students who finished their undergraduate studies (either by graduation or dropping out) between 2013 and 2018. We analyze dropout predictability in two main scenarios: first using data available at the time of enrollment, e.g. pre-enrollment achievement measures, and personal details, then in another scenario we supplement this feature set with first-semester performance indicators and use this richer set of attributes for further analysis.",
+      "metrics": null,
+      "findings": null,
+      "limitations": null,
+      "abstract": "Due to the big data accumulated in educational administrative systems and due to the advance of machine learning techniques, a new scientific discipline has emerged in the last few years, namely educational data science. An important research objective of this field is to predict dropout and improve graduation rates, in particular in STEM higher education.The goal of this study is to identify students at risk of dropping out at a large Hungarian technical university using predictive analytical tools. We use data of 10,196 students who finished their undergraduate studies (either by graduation or dropping out) between 2013 and 2018. We analyze dropout predictability in two main scenarios: first using data available at the time of enrollment, e.g. pre-enrollment achievement measures, and personal details, then in another scenario we supplement this feature set with first-semester performance indicators and use this richer set of attributes for further analysis. We apply artificial neural networks and boosting algorithms for prediction, and examine how the predictive power can be improved by the additional information. In other words, we study the incremental predictive validity of the early university performance indicators on graduation over the pre-enrollment achievement measures and vice versa.",
+      "quotes": {
+        "data": [
+          "We use data of 10,196 students who finished their undergraduate studies (either by graduation or dropping out) between 2013 and 2018.",
+          "We analyze dropout predictability in two main scenarios: first using data available at the time of enrollment, e.g. pre-enrollment achievement measures, and personal details, then in another scenario we supplement this feature set with first-semester performance indicators and use this richer set of attributes for further analysis."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1"
+      ]
+    },
+    {
+      "card_id": "card-p-ec927cda4f5f",
+      "title": "Early Prediction of University Dropouts – A Random Forest Approach",
+      "paper_id": "p-ec927cda4f5f",
+      "year": 2020,
+      "venue": null,
+      "doi": "10.1515/jbnst-2019-0006",
+      "url": "https://doi.org/10.1515/jbnst-2019-0006",
+      "data": "We predict university dropout using random forests based on conditional inference trees and on a broad German data set covering a wide range of aspects of student life and study courses.",
+      "metrics": null,
+      "findings": "We evaluate how predictive performance changes over the three models, and observe a substantially increased performance when including variables from the first study experiences, resulting in an AUC (area under the curve) of 0.86.",
+      "limitations": null,
+      "abstract": "We predict university dropout using random forests based on conditional inference trees and on a broad German data set covering a wide range of aspects of student life and study courses. We model the dropout decision as a binary classification (graduate or dropout) and focus on very early prediction of student dropout by stepwise modeling students’ transition from school (pre-study) over the study-decision phase (decision phase) to the first semesters at university (early study phase). We evaluate how predictive performance changes over the three models, and observe a substantially increased performance when including variables from the first study experiences, resulting in an AUC (area under the curve) of 0.86. Important predictors are the final grade at secondary school, and also determinants associated with student satisfaction and their subjective academic self-concept and self-assessment. A direct outcome of this research is the provision of information to universities wishing to implement early warning systems and more personalized counseling services to support students at risk of dropping out during an early stage of study.",
+      "quotes": {
+        "data": [
+          "We predict university dropout using random forests based on conditional inference trees and on a broad German data set covering a wide range of aspects of student life and study courses."
+        ],
+        "findings": [
+          "We evaluate how predictive performance changes over the three models, and observe a substantially increased performance when including variables from the first study experiences, resulting in an AUC (area under the curve) of 0.86."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1"
+      ]
+    },
+    {
+      "card_id": "card-doi-zenodo-3594771",
+      "title": "Early Detection of Students at Risk - Predicting Student Dropouts Using Administrative Student Data from German Universities and Machine Learning Methods",
+      "paper_id": "doi-zenodo-3594771",
+      "year": 2019,
+      "venue": "Journal of Educational Data Mining",
+      "doi": "10.5281/zenodo.3594771",
+      "url": "https://doi.org/10.5281/zenodo.3594771",
+      "data": "We develop an early detection system (EDS) using administrative student data from a state and private university to predict student dropout as a basis for a targeted intervention.",
+      "metrics": null,
+      "findings": "Prediction accuracy at the end of the first semester is 79% for the state university and 85% for the private university of applied sciences. After the fourth semester, the accuracy improves to 90% for the state university and 95% for the private university of applied sciences.",
+      "limitations": null,
+      "abstract": "To successfully reduce student attrition, it is imperative to understand what the underlying determinants of attrition are and which students are at risk of dropping out. We develop an early detection system (EDS) using administrative student data from a state and private university to predict student dropout as a basis for a targeted intervention. To create an EDS that can be used in any German university, we use the AdaBoost Algorithm to combine regression analysis, neural networks, and decision trees - instead of relying on only one specific method. Prediction accuracy at the end of the first semester is 79% for the state university and 85% for the private university of applied sciences. After the fourth semester, the accuracy improves to 90% for the state university and 95% for the private university of applied sciences.",
+      "quotes": {
+        "data": [
+          "We develop an early detection system (EDS) using administrative student data from a state and private university to predict student dropout as a basis for a targeted intervention."
+        ],
+        "findings": [
+          "Prediction accuracy at the end of the first semester is 79% for the state university and 85% for the private university of applied sciences.",
+          "After the fourth semester, the accuracy improves to 90% for the state university and 95% for the private university of applied sciences."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1",
+        "H6"
+      ]
+    },
+    {
+      "card_id": "card-p-4caec3aa3e7a",
+      "title": "Predicting Student Dropout in Higher Education",
+      "paper_id": "p-4caec3aa3e7a",
+      "year": 2016,
+      "venue": null,
+      "doi": "10.48550/arxiv.1606.06364",
+      "url": "https://doi.org/10.48550/arxiv.1606.06364",
+      "data": "Here, we describe initial efforts to model student dropout using the largest known dataset on higher education attrition, which tracks over 32,500 students' demographics and transcript records at one of the nation's largest public universities.",
+      "metrics": null,
+      "findings": "Our results highlight several early indicators of student attrition and show that dropout can be accurately predicted even when predictions are based on a single term of academic transcript data.",
+      "limitations": null,
+      "abstract": "Each year, roughly 30% of first-year students at US baccalaureate institutions do not return for their second year and over $9 billion is spent educating these students. Yet, little quantitative research has analyzed the causes and possible remedies for student attrition. Here, we describe initial efforts to model student dropout using the largest known dataset on higher education attrition, which tracks over 32,500 students' demographics and transcript records at one of the nation's largest public universities. Our results highlight several early indicators of student attrition and show that dropout can be accurately predicted even when predictions are based on a single term of academic transcript data. These results highlight the potential for machine learning to have an impact on student retention and success while pointing to several promising directions for future work.",
+      "quotes": {
+        "data": [
+          "Here, we describe initial efforts to model student dropout using the largest known dataset on higher education attrition, which tracks over 32,500 students' demographics and transcript records at one of the nation's largest public universities."
+        ],
+        "findings": [
+          "Our results highlight several early indicators of student attrition and show that dropout can be accurately predicted even when predictions are based on a single term of academic transcript data."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1"
+      ]
+    },
+    {
+      "card_id": "card-p-1ff0d7f43072",
+      "title": "Temporal and Between-Group Variability in College Dropout Prediction",
+      "paper_id": "p-1ff0d7f43072",
+      "year": 2024,
+      "venue": null,
+      "doi": "10.1145/3636555.3636906",
+      "url": "https://doi.org/10.1145/3636555.3636906",
+      "data": null,
+      "metrics": null,
+      "findings": "Drawing on twelve years of administrative data at a large public university in the US, we find that dropout prediction at the end of the second year has a 20% higher AUC than at the time of enrollment in a Random Forest model. Also, most predictive factors at the time of enrollment, including demographics and high school performance, are quickly superseded in predictive importance by college performance and in later stages by enrollment behavior. Regarding variability across student groups, college GPA has more predictive value for students from traditionally disadvantaged backgrounds than their peers.",
+      "limitations": null,
+      "abstract": "Large-scale administrative data is a common input in early warning systems for college dropout in higher education. Still, the terminology and methodology vary significantly across existing studies, and the implications of different modeling decisions are not fully understood. This study provides a systematic evaluation of contributing factors and predictive performance of machine learning models over time and across different student groups. Drawing on twelve years of administrative data at a large public university in the US, we find that dropout prediction at the end of the second year has a 20% higher AUC than at the time of enrollment in a Random Forest model. Also, most predictive factors at the time of enrollment, including demographics and high school performance, are quickly superseded in predictive importance by college performance and in later stages by enrollment behavior. Regarding variability across student groups, college GPA has more predictive value for students from traditionally disadvantaged backgrounds than their peers. These results can help researchers and administrators understand the comparative value of different data sources when building early warning systems and optimizing decisions under specific policy goals.",
+      "quotes": {
+        "findings": [
+          "Drawing on twelve years of administrative data at a large public university in the US, we find that dropout prediction at the end of the second year has a 20% higher AUC than at the time of enrollment in a Random Forest model.",
+          "Also, most predictive factors at the time of enrollment, including demographics and high school performance, are quickly superseded in predictive importance by college performance and in later stages by enrollment behavior.",
+          "Regarding variability across student groups, college GPA has more predictive value for students from traditionally disadvantaged backgrounds than their peers."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1",
+        "H2"
+      ]
+    },
+    {
+      "card_id": "card-p-7336f844e3ae",
+      "title": "Predicting Student Dropout from Day One: XGBoost-Based Early Warning System Using Pre-Enrollment Data",
+      "paper_id": "p-7336f844e3ae",
+      "year": 2025,
+      "venue": null,
+      "doi": "10.3390/app15169202",
+      "url": "https://doi.org/10.3390/app15169202",
+      "data": "Using a retrospective dataset of nearly 40,000 first-year students (2014–2024) from a Mexican public university, the model incorporated academic, socioeconomic, demographic, and perceptual variables.",
+      "metrics": null,
+      "findings": "The final XGBoost model achieved an AUC-ROC of 0.6902 and an F1-score of 0.6946 for the dropout class, with a sensitivity of 88%. The model flagged 59% of incoming students as high-risk, with considerable variability across academic programs.",
+      "limitations": null,
+      "abstract": "Student dropout remains a critical challenge in higher education, especially within public universities that serve diverse and vulnerable populations. This research presents the design and evaluation of an early warning system based on an XGBoost classifier, trained exclusively on data collected at the time of student enrollment. Using a retrospective dataset of nearly 40,000 first-year students (2014–2024) from a Mexican public university, the model incorporated academic, socioeconomic, demographic, and perceptual variables. The final XGBoost model achieved an AUC-ROC of 0.6902 and an F1-score of 0.6946 for the dropout class, with a sensitivity of 88%. XGBoost was chosen over Random Forest due to its superior ability to detect students at risk, a critical requirement for early intervention. The model flagged 59% of incoming students as high-risk, with considerable variability across academic programs. The most influential predictors included age, high school GPA, conditioned admission, and other family responsibilities and economic constraints. This research demonstrates that early warning systems can transform enrollment data into timely and actionable insights, enabling universities to identify vulnerable students earlier and respond more effectively, allocate support more efficiently, and enhance their efforts to reduce dropout rates and improve student retention.",
+      "quotes": {
+        "data": [
+          "Using a retrospective dataset of nearly 40,000 first-year students (2014–2024) from a Mexican public university, the model incorporated academic, socioeconomic, demographic, and perceptual variables."
+        ],
+        "findings": [
+          "The final XGBoost model achieved an AUC-ROC of 0.6902 and an F1-score of 0.6946 for the dropout class, with a sensitivity of 88%.",
+          "The model flagged 59% of incoming students as high-risk, with considerable variability across academic programs."
+        ]
+      },
+      "hypothesis_ids": [
+        "H1"
+      ]
+    },
+    {
+      "card_id": "card-p-e3f6019991da",
+      "title": "All-Year Dropout Prediction Modeling and Analysis for University Students",
+      "paper_id": "p-e3f6019991da",
+      "year": 2023,
+      "venue": null,
+      "doi": "10.3390/app13021143",
+      "url": "https://doi.org/10.3390/app13021143",
+      "data": "We design several feature tables and compare the performance of six machine learning models on these feature tables.",
+      "metrics": null,
+      "findings": "We find that the mean value-based feature table exhibits better generalization, and the model based on the gradient boosting technique performs better than other models.",
+      "limitations": null,
+      "abstract": "The core of dropout prediction lies in the selection of predictive models and feature tables. Machine learning models have been shown to predict student dropouts accurately. Because students may drop out of school in any semester, the student history data recorded in the academic management system would have a different length. The different length of student history data poses a challenge for generating feature tables. Most current studies predict student dropouts in the first academic year and therefore avoid discussing this issue. The central assumption of these studies is that more than 50% of dropouts will leave school in the first academic year. However, in our study, we found the distribution of dropouts is evenly distributed in all academic years based on the dataset from a Korean university. This result suggests that Korean students’ data characteristics included in our dataset may differ from those of other developed countries. More specifically, the result that dropouts are evenly distributed throughout the academic years indicates the importance of a dropout prediction for the students in any academic year. Based on this, we explore the universal feature tables applicable to dropout prediction for university students in any academic year. We design several feature tables and compare the performance of six machine learning models on these feature tables. We find that the mean value-based feature table exhibits better generalization, and the model based on the gradient boosting technique performs better than other models. This result reveals the importance of students’ historical information in predicting dropout.",
+      "quotes": {
+        "data": [
+          "We design several feature tables and compare the performance of six machine learning models on these feature tables."
+        ],
+        "findings": [
+          "We find that the mean value-based feature table exhibits better generalization, and the model based on the gradient boosting technique performs better than other models."
+        ]
+      },
+      "hypothesis_ids": [
+        "H4"
+      ]
+    },
+    {
+      "card_id": "card-doi-arxiv-2207-08815",
+      "title": "Why do tree-based models still outperform deep learning on tabular data?",
+      "paper_id": "doi-arxiv-2207-08815",
+      "year": 2022,
+      "venue": "arXiv",
+      "doi": "10.48550/arxiv.2207.08815",
+      "url": "https://doi.org/10.48550/arxiv.2207.08815",
+      "data": "We define a standard set of 45 datasets from varied domains with clear characteristics of tabular data and a benchmarking methodology accounting for both fitting models and finding good hyperparameters.",
+      "metrics": null,
+      "findings": "Results show that tree-based models remain state-of-the-art on medium-sized data ($\\sim$10K samples) even without accounting for their superior speed.",
+      "limitations": null,
+      "abstract": "While deep learning has enabled tremendous progress on text and image datasets, its superiority on tabular data is not clear. We contribute extensive benchmarks of standard and novel deep learning methods as well as tree-based models such as XGBoost and Random Forests, across a large number of datasets and hyperparameter combinations. We define a standard set of 45 datasets from varied domains with clear characteristics of tabular data and a benchmarking methodology accounting for both fitting models and finding good hyperparameters. Results show that tree-based models remain state-of-the-art on medium-sized data ($\\sim$10K samples) even without accounting for their superior speed. To understand this gap, we conduct an empirical investigation into the differing inductive biases of tree-based models and Neural Networks (NNs). This leads to a series of challenges which should guide researchers aiming to build tabular-specific NNs: 1. be robust to uninformative features, 2. preserve the orientation of the data, and 3. be able to easily learn irregular functions. To stimulate research on tabular architectures, we contribute a standard benchmark and raw data for baselines: every point of a 20 000 compute hours hyperparameter search for each learner.",
+      "quotes": {
+        "data": [
+          "We define a standard set of 45 datasets from varied domains with clear characteristics of tabular data and a benchmarking methodology accounting for both fitting models and finding good hyperparameters."
+        ],
+        "findings": [
+          "Results show that tree-based models remain state-of-the-art on medium-sized data ($\\sim$10K samples) even without accounting for their superior speed."
+        ]
+      },
+      "hypothesis_ids": [
+        "H4"
+      ]
+    },
+    {
+      "card_id": "card-p-0c506b2309f6",
+      "title": "Leakage in data mining: Formulation, detection, and avoidance",
+      "paper_id": "p-0c506b2309f6",
+      "year": 2012,
+      "venue": "ACM Transactions on Knowledge Discovery from Data",
+      "doi": "10.1145/2382577.2382579",
+      "url": "https://doi.org/10.1145/2382577.2382579",
+      "data": null,
+      "metrics": null,
+      "findings": "Deemed “one of the top ten data mining mistakes”, leakage is the introduction of information about the data mining target that should not be legitimately available to mine from. We show that it is possible to avoid leakage with a simple specific approach to data management followed by what we call a learn-predict separation, and present several ways of detecting leakage when the modeler has no control over how the data have been collected.",
+      "limitations": null,
+      "abstract": "Deemed “one of the top ten data mining mistakes”, leakage is the introduction of information about the data mining target that should not be legitimately available to mine from. In addition to our own industry experience with real-life projects, controversies around several major public data mining competitions held recently such as the INFORMS 2010 Data Mining Challenge and the IJCNN 2011 Social Network Challenge are evidence that this issue is as relevant today as it has ever been. While acknowledging the importance and prevalence of leakage in both synthetic competitions and real-life data mining projects, existing literature has largely left this idea unexplored. What little has been said turns out not to be broad enough to cover more complex cases of leakage, such as those where the classical independently and identically distributed (i.i.d.) assumption is violated, that have been recently documented. In our new approach, these cases and others are explained by explicitly defining modeling goals and analyzing the broader framework of the data mining problem. The resulting definition enables us to derive general methodology for dealing with the issue. We show that it is possible to avoid leakage with a simple specific approach to data management followed by what we call a learn-predict separation, and present several ways of detecting leakage when the modeler has no control over how the data have been collected. We also offer an alternative point of view on leakage that is based on causal graph modeling concepts.",
+      "quotes": {
+        "findings": [
+          "Deemed “one of the top ten data mining mistakes”, leakage is the introduction of information about the data mining target that should not be legitimately available to mine from.",
+          "We show that it is possible to avoid leakage with a simple specific approach to data management followed by what we call a learn-predict separation, and present several ways of detecting leakage when the modeler has no control over how the data have been collected."
+        ]
+      },
+      "hypothesis_ids": []
+    },
+    {
+      "card_id": "card-p-78527625a3a5",
+      "title": "Leakage and the reproducibility crisis in machine-learning-based science",
+      "paper_id": "p-78527625a3a5",
+      "year": 2023,
+      "venue": "Patterns",
+      "doi": "10.1016/j.patter.2023.100804",
+      "url": "https://doi.org/10.1016/j.patter.2023.100804",
+      "data": "Finally, we conduct a reproducibility study of civil war prediction, where complex ML models are believed to vastly outperform traditional statistical models such as logistic regression (LR).",
+      "metrics": null,
+      "findings": "Through a survey of literature in fields that have adopted ML methods, we find 17 fields where leakage has been found, collectively affecting 294 papers and, in some cases, leading to wildly overoptimistic conclusions. When the errors are corrected, complex ML models do not perform substantively better than decades-old LR models.",
+      "limitations": null,
+      "abstract": "Machine-learning (ML) methods have gained prominence in the quantitative sciences. However, there are many known methodological pitfalls, including data leakage, in ML-based science. We systematically investigate reproducibility issues in ML-based science. Through a survey of literature in fields that have adopted ML methods, we find 17 fields where leakage has been found, collectively affecting 294 papers and, in some cases, leading to wildly overoptimistic conclusions. Based on our survey, we introduce a detailed taxonomy of eight types of leakage, ranging from textbook errors to open research problems. We propose that researchers test for each type of leakage by filling out model info sheets, which we introduce. Finally, we conduct a reproducibility study of civil war prediction, where complex ML models are believed to vastly outperform traditional statistical models such as logistic regression (LR). When the errors are corrected, complex ML models do not perform substantively better than decades-old LR models.",
+      "quotes": {
+        "data": [
+          "Finally, we conduct a reproducibility study of civil war prediction, where complex ML models are believed to vastly outperform traditional statistical models such as logistic regression (LR)."
+        ],
+        "findings": [
+          "Through a survey of literature in fields that have adopted ML methods, we find 17 fields where leakage has been found, collectively affecting 294 papers and, in some cases, leading to wildly overoptimistic conclusions.",
+          "When the errors are corrected, complex ML models do not perform substantively better than decades-old LR models."
+        ]
+      },
+      "hypothesis_ids": [
+        "H4"
+      ]
+    },
+    {
+      "card_id": "card-p-ba5e0dbc6f0a",
+      "title": "Student Dropout Prediction under Temporal Drift: An Empirical Evaluation of Random Forest Performance Across Academic Years",
+      "paper_id": "p-ba5e0dbc6f0a",
+      "year": 2026,
+      "venue": null,
+      "doi": "10.5753/sbie.2026.27238",
+      "url": "https://doi.org/10.5753/sbie.2026.27238",
+      "data": "This study evaluates the temporal robustness of dropout prediction using longitudinal data (2017–2024) from the Nilo Peçanha Platform.",
+      "metrics": null,
+      "findings": "Results revealed substantial variability, with AUC varying from 0.34 to 0.83 and optimal thresholds ranging from 0.01 to 0.54.",
+      "limitations": null,
+      "abstract": "Student dropout is a critical challenge in the Federal Network of Professional, Scientific, and Technological Education. This study evaluates the temporal robustness of dropout prediction using longitudinal data (2017–2024) from the Nilo Peçanha Platform. Using rolling temporal validation with Random Forest and Logistic Regression, predictive performance and classification threshold stability were evaluated. Results revealed substantial variability, with AUC varying from 0.34 to 0.83 and optimal thresholds ranging from 0.01 to 0.54. The findings are consistent with the possible occurrence of concept drift in educational data. Student dropout prediction systems require continuous monitoring and periodic recalibration to maintain their effectiveness.",
+      "quotes": {
+        "data": [
+          "This study evaluates the temporal robustness of dropout prediction using longitudinal data (2017–2024) from the Nilo Peçanha Platform."
+        ],
+        "findings": [
+          "Results revealed substantial variability, with AUC varying from 0.34 to 0.83 and optimal thresholds ranging from 0.01 to 0.54."
+        ]
+      },
+      "hypothesis_ids": [
+        "H3"
+      ]
+    },
+    {
+      "card_id": "card-p-949912162705",
+      "title": "Predicting Early Dropout: Calibration and Algorithmic Fairness Considerations",
+      "paper_id": "p-949912162705",
+      "year": 2021,
+      "venue": null,
+      "doi": "10.48550/arxiv.2103.09068",
+      "url": "https://doi.org/10.48550/arxiv.2103.09068",
+      "data": null,
+      "metrics": "We analyze if this method leads to discriminatory outcomes for some sensitive groups in terms of prediction accuracy (AUC) and error rates (Generalized False Positive Rate, GFPR, or Generalized False Negative Rate, GFNR).",
+      "findings": "When modeling both risks, we obtain prediction models with an Area Under the ROC Curve (AUC) of 0.77-0.78 based on the data available at the enrollment time, before the first year of studies starts. The models exhibit some equity in terms of AUC and GFNR along groups.",
+      "limitations": null,
+      "abstract": "In this work, the problem of predicting dropout risk in undergraduate studies is addressed from a perspective of algorithmic fairness. We develop a machine learning method to predict the risks of university dropout and underperformance. The objective is to understand if such a system can identify students at risk while avoiding potential discriminatory biases. When modeling both risks, we obtain prediction models with an Area Under the ROC Curve (AUC) of 0.77-0.78 based on the data available at the enrollment time, before the first year of studies starts. This data includes the students' demographics, the high school they attended, and their admission (average) grade. Our models are calibrated: they produce estimated probabilities for each risk, not mere scores. We analyze if this method leads to discriminatory outcomes for some sensitive groups in terms of prediction accuracy (AUC) and error rates (Generalized False Positive Rate, GFPR, or Generalized False Negative Rate, GFNR). The models exhibit some equity in terms of AUC and GFNR along groups. The similar GFNR means a similar probability of failing to detect risk for students who drop out. The disparities in GFPR are addressed through a mitigation process that does not affect the calibration of the model.",
+      "quotes": {
+        "metrics": [
+          "We analyze if this method leads to discriminatory outcomes for some sensitive groups in terms of prediction accuracy (AUC) and error rates (Generalized False Positive Rate, GFPR, or Generalized False Negative Rate, GFNR)."
+        ],
+        "findings": [
+          "When modeling both risks, we obtain prediction models with an Area Under the ROC Curve (AUC) of 0.77-0.78 based on the data available at the enrollment time, before the first year of studies starts.",
+          "The models exhibit some equity in terms of AUC and GFNR along groups."
+        ]
+      },
+      "hypothesis_ids": [
+        "H5"
+      ]
+    }
+  ],
+  "gaps": [
+    {
+      "gap_id": "G1",
+      "text": "Studies at several institutions, two of them on the public dataset used here, report that dropout is predicted better once records made after enrolment are added to what is known at enrolment. Their abstracts report the improvement as values of recall or AUC, with no interval for the difference between models and no size of improvement fixed before the analysis. One study on this dataset reports triage under limited capacity; none reports how many more dropouts the first-semester record finds when a fixed share of students can be contacted.",
+      "card_ids": [
+        "card-p-893dc5ee786f",
+        "card-p-22cf5cf63c7b",
+        "card-p-5620a063540c",
+        "card-p-15340c835d87",
+        "card-p-ec927cda4f5f",
+        "card-p-1ff0d7f43072"
+      ],
+      "hypothesis_ids": [
+        "H1"
+      ]
+    },
+    {
+      "gap_id": "G2",
+      "text": "The studies read do not agree on whether gradient boosting predicts dropout better than logistic regression. Gradient boosting or another tree-based model did best in two comparisons, logistic regression did best with enrolment data alone on the dataset used here, and a reproducibility study in another field found no substantive advantage of complex models once errors were corrected. None of these abstracts reports the comparison at a fixed share of flagged students.",
+      "card_ids": [
+        "card-p-e3f6019991da",
+        "card-p-90044fb7e6e9",
+        "card-p-22cf5cf63c7b",
+        "card-p-78527625a3a5"
+      ],
+      "hypothesis_ids": [
+        "H4"
+      ]
+    },
+    {
+      "gap_id": "G3",
+      "text": "One study reports that college performance has more predictive value for students from traditionally disadvantaged backgrounds than for their peers. Whether the value of the first-semester record differs with a student's admission grade is not reported in the studies read.",
+      "card_ids": [
+        "card-p-1ff0d7f43072"
+      ],
+      "hypothesis_ids": [
+        "H2"
+      ]
+    },
+    {
+      "gap_id": "G4",
+      "text": "Leakage, the use of information that should not be available when a prediction is made, has led to overoptimistic conclusions in many fields. One study of 3,630 students, with the same counts of dropouts and graduates as the data used here, notes that exact dropout dates are unavailable, so its models with semester records are after the fact. The studies read do not report how far their results depend on inputs whose time of recording is unknown.",
+      "card_ids": [
+        "card-p-0c506b2309f6",
+        "card-p-78527625a3a5",
+        "card-p-893dc5ee786f"
+      ],
+      "hypothesis_ids": []
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "card-p-893dc5ee786f#1",
+      "card_id": "card-p-893dc5ee786f",
+      "claim": "Logistic regression on enrolment variables alone, 3,630 resolved outcomes",
+      "quote": "The receiver operating characteristic curve (ROC-AUC) values were 0.836, 0.917 and 0.935, respectively.",
+      "measure": "ROC-AUC",
+      "value": 0.836,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": null,
+      "design": "one 80/20 stratified split",
+      "population": "3,630 students with a resolved outcome"
+    },
+    {
+      "finding_id": "card-p-893dc5ee786f#2",
+      "card_id": "card-p-893dc5ee786f",
+      "claim": "Logistic regression with first-semester academic records added, 3,630 resolved outcomes",
+      "quote": "The receiver operating characteristic curve (ROC-AUC) values were 0.836, 0.917 and 0.935, respectively.",
+      "measure": "ROC-AUC",
+      "value": 0.917,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": null,
+      "design": "one 80/20 stratified split",
+      "population": "3,630 students with a resolved outcome"
+    },
+    {
+      "finding_id": "card-p-893dc5ee786f#3",
+      "card_id": "card-p-893dc5ee786f",
+      "claim": "Logistic regression with second-semester academic records added, 3,630 resolved outcomes",
+      "quote": "The receiver operating characteristic curve (ROC-AUC) values were 0.836, 0.917 and 0.935, respectively.",
+      "measure": "ROC-AUC",
+      "value": 0.935,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": null,
+      "design": "one 80/20 stratified split",
+      "population": "3,630 students with a resolved outcome"
+    },
+    {
+      "finding_id": "card-p-22cf5cf63c7b#1",
+      "card_id": "card-p-22cf5cf63c7b",
+      "claim": "Class-balanced logistic regression on enrolment data alone, on the dataset used here",
+      "quote": "Under the enrollment-only setting, Logistic Regression achieves the best early-warning performance (recall = 0.697; F1 score = 0.651).",
+      "measure": "recall",
+      "value": 0.697,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": null,
+      "design": null,
+      "population": null
+    },
+    {
+      "finding_id": "card-p-22cf5cf63c7b#2",
+      "card_id": "card-p-22cf5cf63c7b",
+      "claim": "After first-semester features are added, on the dataset used here",
+      "quote": "After incorporating first-semester features, performance improves (recall = 0.792; F1score = 0.779).",
+      "measure": "recall",
+      "value": 0.792,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": null,
+      "design": null,
+      "population": null
+    },
+    {
+      "finding_id": "card-p-ec927cda4f5f#1",
+      "card_id": "card-p-ec927cda4f5f",
+      "claim": "Random forest once variables from the first study experiences are included",
+      "quote": "We evaluate how predictive performance changes over the three models, and observe a substantially increased performance when including variables from the first study experiences, resulting in an AUC (area under the curve) of 0.86.",
+      "measure": "AUC",
+      "value": 0.86,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": null,
+      "design": null,
+      "population": null
+    },
+    {
+      "finding_id": "card-doi-zenodo-3594771#1",
+      "card_id": "card-doi-zenodo-3594771",
+      "claim": "Prediction at the end of the first semester, state university",
+      "quote": "Prediction accuracy at the end of the first semester is 79% for the state university and 85% for the private university of applied sciences.",
+      "measure": "accuracy",
+      "value": 79,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": "%",
+      "design": null,
+      "population": null
+    },
+    {
+      "finding_id": "card-doi-zenodo-3594771#2",
+      "card_id": "card-doi-zenodo-3594771",
+      "claim": "Prediction after the fourth semester, state university",
+      "quote": "After the fourth semester, the accuracy improves to 90% for the state university and 95% for the private university of applied sciences.",
+      "measure": "accuracy",
+      "value": 90,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": "%",
+      "design": null,
+      "population": null
+    },
+    {
+      "finding_id": "card-p-7336f844e3ae#1",
+      "card_id": "card-p-7336f844e3ae",
+      "claim": "Gradient boosting on data collected at enrolment only",
+      "quote": "The final XGBoost model achieved an AUC-ROC of 0.6902 and an F1-score of 0.6946 for the dropout class, with a sensitivity of 88%.",
+      "measure": "AUC-ROC",
+      "value": 0.6902,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": null,
+      "design": null,
+      "population": null
+    },
+    {
+      "finding_id": "card-p-1ff0d7f43072#1",
+      "card_id": "card-p-1ff0d7f43072",
+      "claim": "Prediction at the end of the second year against prediction at enrolment",
+      "quote": "Drawing on twelve years of administrative data at a large public university in the US, we find that dropout prediction at the end of the second year has a 20% higher AUC than at the time of enrollment in a Random Forest model.",
+      "measure": "AUC, relative difference",
+      "value": 20,
+      "ci_low": null,
+      "ci_high": null,
+      "direction": "positive",
+      "unit": "%",
+      "design": null,
+      "population": null
+    }
+  ],
+  "summary": "17 papers, each read from its abstract: 11 held by the literature search of the platform's Hypothesis stage on this question and 6 read from OpenAlex. That search: Searched 1652 records in 5 sources (researcher, openalex, crossref, semantic_scholar, arxiv); included 109 papers; what they found: 70 positive, 12 negative, 5 null, 7 mixed."
+}

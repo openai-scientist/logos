@@ -336,3 +336,16 @@ def test_a_reference_names_who_wrote_the_paper_and_when():
         "- [S1] Ann Lee, Bo Kim (2014). Staging and price. doi:10.1/x",
         "- [S1] A0, A1, A2, A3, A4, A5, et al (2014). Staging and price. doi:10.1/x",
     ]
+
+
+def test_points_of_an_outcome_in_percent_are_its_own_unit():
+    """A live paper on a share of processor time was told 14 times that its numbers were wrong."""
+    found = facts.sheet({
+        "data": {"outcome": "usr", "dictionary": [{"column": "usr", "unit": "percent"}]},
+        "designs": [{"variables": [{"column": "usr"}]}],
+        "results": [{"member": "H1", "estimate": 7.287, "low": 6.55, "high": 8.02}],
+    })  # fmt: skip
+    said = "The gap was {} percentage points (95% interval, 6.6 to 8.0)."
+    values = facts.numbers(found)
+    assert checks.numbers({"Results": said.format("7.3")}, values) == []
+    assert checks.numbers({"Results": said.format("9.1")}, values)

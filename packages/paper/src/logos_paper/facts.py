@@ -422,13 +422,17 @@ def sheet(contents: Json) -> Json:
                 "quote": _short(p.get("quote")),
                 "why_kept": _short(p.get("why")),
                 **_some(p, "authors", "year", "kind", "read", "applies", "risk_of_bias",
-                        "appraisal"),
+                        "appraisal", "found"),
                 "against_the_results": [
                     {"hypothesis": named(x.get("member")), **_some(x, "relation", "why")}
                     for x in contents.get("literature") or [] if x.get("paper") == p.get("label")],
             }
             for p in papers
         ],  # fmt: skip
+        **({"expected_before_the_results": {
+            **_some(size, "unit", "low", "high", "trust", "why", "beside_what_matters"),
+            "from": [{**x, "paper": paper_id.get(x.get("paper"))} for x in size.get("from") or []],
+        }} if q_ok and (size := question.get("expected_size")) else {}),
         "gaps": [
             {
                 "text": _short(g.get("text")),
@@ -633,6 +637,12 @@ def numbers(found: Json) -> list[float]:
     # the range of equivalence has two ends
     out += [-d["smallest_difference"] for d in found.get("designs") or []
             if isinstance(d.get("smallest_difference"), (int, float))]  # fmt: skip
+    # an outcome that is itself a percentage: "2 percentage points" is 2 of its own unit
+    data = found.get("data") or {}
+    unit = next((x.get("unit") for x in data.get("columns") or []
+                 if x.get("column") == data.get("outcome")), None)  # fmt: skip
+    if re.search(r"%|per ?cent", unit or "", re.IGNORECASE):
+        out += [v / 100 for v in out]
     return out
 
 
