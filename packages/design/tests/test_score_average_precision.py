@@ -210,6 +210,29 @@ def test_one_unit_that_errs_far_more_than_the_rest_widens_the_interval(scorer, t
     assert low <= found["estimate"] - half + 1e-9 and high >= found["estimate"] + half - 1e-9
 
 
+def test_uneven_units_are_not_counted_as_equal_ones(scorer):
+    """t on n - 1 missed the truth in 9% to 11% of simulated studies of 12 such units."""
+    rng, studies = np.random.default_rng(8), 600
+    who, missed = np.repeat(np.arange(12), 20), {"t": 0, "now": 0}
+    truth = float(np.sqrt(np.exp(2 * 0.7**2)) * (np.sqrt(1.25) - np.sqrt(1.6)))
+    for _ in range(studies):
+        each = rng.lognormal(0, 0.7, 12)[who]
+        shared = rng.normal(size=240)
+        a = (each * (shared + 0.5 * rng.normal(size=240))) ** 2
+        b = (each * (shared + np.sqrt(0.6) * rng.normal(size=240))) ** 2
+
+        def gain(rows, a=a, b=b):
+            return float(np.sqrt(a[rows].mean()) - np.sqrt(b[rows].mean()))
+
+        at, half = gain(np.arange(240)), scorer["one_out"](gain, who)
+        left = np.array([gain(np.flatnonzero(who != i)) for i in range(12)])
+        by_t = 2.20099 * np.sqrt(11 / 12 * ((left - left.mean()) ** 2).sum())
+        assert by_t * (1 - 1e-5) <= half <= 3.18245 / 2.20099 * by_t * (1 + 1e-5)
+        missed["t"] += abs(at - truth) > by_t
+        missed["now"] += abs(at - truth) > half
+    assert missed["now"] < 0.75 * missed["t"]
+
+
 def test_a_subgroup_of_a_prediction_is_read_in_each_level_with_one_test(scorer, tmp_path):
     rng = np.random.default_rng(6)
     n, level = 600, np.where(np.arange(600) % 3, "b", "a")

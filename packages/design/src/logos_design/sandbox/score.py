@@ -382,13 +382,16 @@ def for_few(estimate, draws, n, alpha=0.05):
 
 
 def one_out(diff, groups, alpha=0.05):
-    """Half the t interval of the jackknife that leaves one unit out at a time. Where a few units
-    err far more than the rest the bootstrap is too narrow: in RMSE with 6 to 60 uneven units it
-    missed the truth in 7% of simulated studies, and in 5% to 5.5% once at least this wide, for 4%
-    to 11% more width. Errors more uneven still (lognormal, spread 1) miss in 10% to 12% either
-    way, 15% to 19% without. In ROC AUC where a unit has one outcome, what is known rests on the
-    units of the rarer class: 12 to 30 units missed in 10% to 11% without this and
-    6% to 7% with it, and 8 units still miss in 11%."""
+    """Half the interval of the jackknife that leaves one unit out at a time. How many spreads wide
+    is read from the units themselves (the symmetric bootstrap-t, Hall 1988, of what each one
+    moves): t on n - 1 counts every unit as equal, and where a few err far more than the rest it is
+    too narrow. Never under that t, nor over the t of 3 degrees: a draw that holds one unit many
+    times over has no spread, and would leave any study open. RMSE, 1200 to 2400 simulated studies
+    a cell, missed where 5% is meant, by t alone and by this: units alike 4% and 3% to 4%, as wide
+    within 2% from 30 units on (6 units: 12% wider); uneven (lognormal errors, spread 0.7) 7% to
+    11% and 4% to 7.5%, 15% to 25% wider; more uneven still (spread 1, 12 units or more) 6% to 13%
+    and 3% to 9%. In ROC AUC what is known rests on the units of the rarer class: 8 units with 2 of
+    it miss in 10% either way."""
     from scipy import stats
 
     labels, inverse = np.unique(groups, return_inverse=True)
@@ -397,8 +400,13 @@ def one_out(diff, groups, alpha=0.05):
     n = len(left)
     if n < 3:
         return 0.0
-    se = np.sqrt((n - 1) / n * ((left - left.mean()) ** 2).sum())
-    return float(stats.t.ppf(1 - alpha / 2, n - 1) * se)
+    moved = left - left.mean()
+    se = np.sqrt((n - 1) / n * (moved**2).sum())
+    again = moved[np.random.default_rng(0).integers(0, n, size=(1999, n))]
+    spread = np.maximum(again.std(axis=1, ddof=1) / np.sqrt(n), 1e-12 * (se or 1.0))
+    wide = np.quantile(np.abs(again.mean(axis=1)) / spread, 1 - alpha, method="higher")
+    least, most = (stats.t.ppf(1 - alpha / 2, df) for df in (n - 1, min(3, n - 1)))
+    return float(np.clip(wide, least, most) * se)
 
 
 def reach(estimate, draws, floor, alpha=0.05):
