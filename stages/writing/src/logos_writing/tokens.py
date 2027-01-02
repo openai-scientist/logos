@@ -184,6 +184,8 @@ def render_value(entry: Entry, form: str | None, beside: Entry | None = None) ->
         # a value the record counts (its unit says so) prints whole whatever format is asked:
         # "67 rows", never "67.000" (C01 v5)
         return f"{round(value):,}"
+    if (entry.unit or "").lower() == "p-value" and value < 0.001:
+        return "<0.001"
     if form and form.startswith("d"):
         return _number(value, int(form[1]), signed=entry.kind == "estimate")
     if form == "signed":

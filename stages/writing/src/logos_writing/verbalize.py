@@ -1124,7 +1124,10 @@ def evaluation_sentences(pkg, who: str = "the study") -> list[str]:
         return f"{name}: {definition}"
 
     evaluation += [
-        role(m) + defined(m) + f"; {m.direction} is better, taken as the {_lower(m.aggregation)}"
+        role(m)
+        + defined(m)
+        + (f"; {m.direction} is better" if fits_models(spec) else "")
+        + f", taken as the {_lower(m.aggregation)}"
         for m in metrics
     ]
     # A metric whose best possible value the data hold down: the reader is told why here, before

@@ -1781,16 +1781,25 @@ def test_calls_run_side_by_side_give_the_paper_calls_run_one_by_one_give(
     from .support import author
 
     def same(body: bytes) -> str:
-        # The model double numbers its filler sentences and picks its unsettled clauses from
-        # counters of the whole test process, in the order it is called: those words are the
-        # double's, not the run's, and are read as one.
+        # The model double numbers its filler and plain sentences and picks its unsettled clauses
+        # from counters, in the order it is called: those words are the double's, not the run's,
+        # and are read as one.
         text = re.sub(r"Each step \([a-z]+\)", "Each step (n)", body.decode())
+        text = PLAIN.sub("(plain)", text)
         for clause in UNSETTLED:
             text = text.replace(clause, "; (unsettled).")
         return text
 
     import logos_writing.parallel as parallel
 
+    def one_of(words):
+        return "(?:" + "|".join(map(re.escape, words)) + ")"
+
+    PLAIN = re.compile(
+        f"{one_of(author.SUBJECTS)} {one_of(author.PREDICATES + author.LATER_PREDICATES)}, [a-j]+ "
+        f"{one_of(author.TAILS)}(?:, {one_of(author.FURTHER)})?",
+        re.I,
+    )
     pools = []
 
     class Counted(parallel.ThreadPoolExecutor):

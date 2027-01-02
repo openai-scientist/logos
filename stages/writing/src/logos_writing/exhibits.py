@@ -57,6 +57,11 @@ def _num(value: float | None, places: int = 3, signed: bool = False) -> str:
     return text.replace("-", MINUS)
 
 
+def p_cell(value: float | None) -> str:
+    """A p as a table prints it: below 0.001 it is said so, never as 0.000000."""
+    return "<0.001" if value is not None and value < 0.001 else _num(value)
+
+
 #: The order the comparisons are read in: what decides the hypotheses, then what checks it, then
 #: what decides nothing.
 KIND_ORDER = ("planned", "component", "robustness", "secondary", "exploratory")
@@ -151,7 +156,7 @@ def main_table(evidence: Evidence) -> Table | None:
                 _num(c.estimate, ends, signed=True),
                 interval,
                 verdict_of.get(c.comparison_id, ""),
-                *([_num(adjusted)] if p_of else []),
+                *([p_cell(adjusted)] if p_of else []),
                 *([f"confirmation, round {pkg.version}"] if searched else []),
             ]
         )
@@ -285,8 +290,14 @@ def caption_conditions(
         if len(methods) == 1
         else (f" Intervals are {level_words(level)} intervals." if level else "")
     )
-    better = "; ".join(f"{m.direction} {_lowered(m.name)} is better" for m in (metrics or [metric]))
-    return f"Estimates are target minus control; {better}.{interval}{over}"
+    # A difference of two groups of rows (more deaths, a higher price) has no better side.
+    better = (
+        "; "
+        + "; ".join(f"{m.direction} {_lowered(m.name)} is better" for m in (metrics or [metric]))
+        if fits_models(pkg.protocol.specification)
+        else ""
+    )
+    return f"Estimates are target minus control{better}.{interval}{over}"
 
 
 def other_units(comparisons: list, analyses: dict) -> str:
@@ -547,7 +558,7 @@ def figure_caption(figure: FigureData, pkg: ExperimentResultPackage) -> str:
                 else "one standard deviation each way"
             )
             parts.append(f"Points are means and bars {how}; n is the records in each group.")
-    if metric is not None:
+    if metric is not None and fits_models(pkg.protocol.specification):
         parts.append(f"{metric.direction[:1].upper()}{metric.direction[1:]} is better.")
     cells = [[str(v) for v in r.values() if v is not None] for r in figure.rows]
     note = abbreviations_note(cells, pkg)
@@ -606,10 +617,13 @@ def render_exhibit(pkg: ExperimentResultPackage, key: str, fmt: str, language: s
 def repeated_figures(evidence: Evidence) -> list[str]:
     """The figures every value of which a table already shows: each datum is shown once, in
     the text, a table or a figure (Gastel and Day, ch. 15), so the table stands and the figure
-    is left out of the paper."""
+    is left out of the paper. The first stays when none would be left: a reader sees at a glance
+    how the intervals stand to zero and the margin, which the rows of a table do not show."""
     seen = shown(evidence)
     in_tables = set().union(*(seen[k] for k in tables(evidence))) if tables(evidence) else set()
-    return [k for k in figure_keys(evidence.pkg) if seen.get(k) and seen[k] <= in_tables]
+    keys = figure_keys(evidence.pkg)
+    repeated = [k for k in keys if seen.get(k) and seen[k] <= in_tables]
+    return repeated[1:] if repeated == keys else repeated
 
 
 def exhibits_file(evidence: Evidence, spell: Callable[[str], str] = str) -> dict:

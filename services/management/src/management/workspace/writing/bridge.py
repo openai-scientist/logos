@@ -2779,7 +2779,7 @@ P_SCALE = "on the two-sided scale, twice the one-sided value, so a test passes b
 P_SIDE = {
     "better_meaningful": ("beyond_margin", "a difference beyond the margin"),
     "equivalent": ("within_margin", "a difference within the margin"),
-    "better_unclear": ("better", "a difference in favour"),
+    "better_size_unclear": ("better", "a difference in favour"),
     "worse": ("worse", "a difference against"),
 }
 

@@ -9,6 +9,7 @@ import re
 
 from management.workspace.writing.bridge import (
     _adjusted_p,
+    _adjusted_side,
     _class_word,
     _data_facts,
     _evidence,
@@ -304,6 +305,15 @@ def test_the_record_says_how_the_family_was_adjusted_and_each_adjusted_p():
         "Holm-adjusted p = 0.002 for a difference within the margin"
     )
     assert _adjusted_p(contents, "d1/development/C2-C1") is None
+
+
+def test_a_difference_of_unclear_size_prints_the_p_of_its_side_not_of_the_margin():
+    """A study of hospital deaths printed 0.518, the p of the margin, beside "supported"."""
+    r = {"key": "d1/sealed/E1", "conclusion": "better_size_unclear", "adjusted_by": "none",
+         "p_adjusted": {"better": 2e-28, "beyond_margin": 0.518}}  # fmt: skip
+    assert _adjusted_side({"results": [r]}, "d1/sealed/E1") == (
+        2e-28, "a difference in favour", "p"
+    )  # fmt: skip
 
 
 def test_the_metric_says_what_the_model_outputs_in_the_dictionary_s_words():

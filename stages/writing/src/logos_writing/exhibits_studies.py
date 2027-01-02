@@ -5,7 +5,7 @@ the rows its study kept aside. The comparisons that decide nothing are in the su
 from __future__ import annotations
 
 from logos_writing import studies as st
-from logos_writing.evidence import Evidence, margins_of, shared_places, verdict_cell
+from logos_writing.evidence import Evidence, fits_models, margins_of, shared_places, verdict_cell
 from logos_writing.exhibits import (
     ROLE_ORDER,
     Table,
@@ -13,6 +13,7 @@ from logos_writing.exhibits import (
     _num,
     abbreviations_note,
     beside_quantities,
+    p_cell,
     p_scale,
     suffixed,
 )
@@ -113,16 +114,20 @@ def deciding_table(evidence: Evidence) -> Table:
                 else "",
                 f"{margin:g}" if margin is not None else "",
                 verdict_cell(j.verdict),
-                *([_num(adjusted.get(c.comparison_id))] if adjusted else []),
+                *([p_cell(adjusted.get(c.comparison_id))] if adjusted else []),
             ]
         )
-    better = "; ".join(f"{m.direction} {_lowered(m.name)} is better" for m in metrics)
+    better = (
+        "; " + "; ".join(f"{m.direction} {_lowered(m.name)} is better" for m in metrics)
+        if fits_models(pkg.protocol.specification)
+        else ""
+    )
     methods = {a.interval for a in pkg.analyses() if a.analysis_class == "confirmatory"}
     level = next(iter(methods)) if len(methods) == 1 and None not in methods else "interval"
     return Table(
         "tab:main",
         "The comparisons that decide each hypothesis, study by study, on the sealed rows of each "
-        f"study. Estimates are the first minus the second; {better}. The margin is the "
+        f"study. Estimates are the first minus the second{better}. The margin is the "
         "smallest difference that matters, as each plan locked it. Verdicts follow the decision "
         "rule each plan locked, and no row combines studies."
         + (

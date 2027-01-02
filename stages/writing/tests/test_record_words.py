@@ -233,7 +233,9 @@ def test_a_quantity_best_at_a_value_is_a_column_of_the_models_table():
 
 
 def test_the_comparisons_table_prints_the_adjusted_p_a_verdict_is_read_by():
-    from logos_writing.exhibits import main_table
+    from logos_writing.exhibits import main_table, p_cell
+
+    assert p_cell(6e-34) == "<0.001"  # printed 0.000000
 
     def adjusted(doc):
         doc["results"]["descriptives"].append(

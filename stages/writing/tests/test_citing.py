@@ -1,9 +1,11 @@
 """A sentence that cites a source, the plan that compares the findings with prior studies, the
 figures a table already shows, and the summary for readers outside the field."""
 
+import json
+
 from logos_contract.artifacts import EvidenceArtifact, ExperimentResultPackage
 
-from logos_writing import craft, style
+from logos_writing import craft, exhibits, style
 from logos_writing.argument import Statement
 from logos_writing.cards import card_atoms
 from logos_writing.evidence import build_evidence
@@ -353,6 +355,15 @@ def test_a_figure_whose_values_a_table_shows_is_left_out_of_the_paper():
     # The planned gains (fig2) and the runs of each model (fig1) are rows of the tables; the
     # recall by course (fig3) is in no table.
     assert repeated_figures(evidence) == ["fig:fig1", "fig:fig2"]
+
+
+def test_a_paper_whose_only_figure_repeats_the_table_keeps_it():
+    # The comparisons of two groups of rows are all in the table, and the paper had no figure.
+    raw = json.loads(erp_bytes())
+    raw["figures"] = [f for f in raw["figures"] if f["figure_id"] == "fig2"]
+    evidence = build_evidence(ExperimentResultPackage.model_validate(raw))
+    assert exhibits.figure_keys(evidence.pkg) == ["fig:fig2"]
+    assert repeated_figures(evidence) == []
 
 
 # ---------- the summary for readers outside the field ----------
