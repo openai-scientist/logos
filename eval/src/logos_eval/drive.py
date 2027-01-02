@@ -290,6 +290,8 @@ def option(do: str, says: str, *needs: str) -> Json:
 
 #: the call by which the Data agent asks to hand on
 HANDS_ON = "data_request_handoff"
+#: what the assistant is told when the person starts a Run on an accepted package
+BEGIN = "The approved package arrived. Read the pinned inputs and work through this stage."
 COLUMNS_ASKED = (
     "When is each value written down: before the outcome is known, or only after? Read the table "
     "once and correct what is wrong. A column that is not sure needs your look most."
@@ -890,6 +892,22 @@ class Run:
         self.spaces[kind] = Space(made["id"], kind, path)
         return self.spaces[kind]
 
+    async def begin(self, space: Space, **what: Any) -> bool:
+        """Start a Run of the Workspace, as a person does from the app: all work is a Run's.
+        Whether one was started: a Run still open goes on."""
+        runs = await self.platform.get(f"{space.path}/runs")
+        if any(r["status"] == "running" for r in runs):
+            return False
+        await self.platform.post(f"{space.path}/runs", title=NAMES[space.kind], **what)
+        return True
+
+    async def open(self, space: Space, intake: Json, purpose: str, outcome: str | None) -> None:
+        """The Run of a Data Workspace on one version; the bench asks for the checks itself."""
+        await self.begin(
+            space, inputs=[{"dataset_version_id": intake["id"]}], aim=purpose, outcome=outcome,
+            defer_checks=True,
+        )  # fmt: skip
+
     async def say(self, space: Space, text: str) -> None:
         sessions = await self.platform.get(f"{space.path}/sessions")
         mine = [s["id"] for s in sessions if s["role"] == "assistant"]
@@ -938,7 +956,8 @@ class Run:
         return max(done, key=lambda r: r["number"])["id"]
 
     async def hand_on(self, source: Space, kind: str, message: str) -> Space:
-        """Ask for the link, have it approved by the project manager, accept it."""
+        """Ask for the link, have it approved by the project manager, accept it, and start the Run
+        that works on it. A locked plan was approved with its lock: its link is accepted at once."""
         run_id = await self.finish(source)
         target = self.spaces.get(kind) or await self.workspace(kind)
         links = f"/projects/{self.project}/links"
@@ -947,13 +966,17 @@ class Run:
             message=message,
         )  # fmt: skip
         one = f"{links}/{link['id']}"
-        decided = await self.platform.post(
-            f"{one}/decision", version=link["version"], decision="approve"
-        )
-        await self.platform.post(
-            f"{one}/response", accept=True, closes_run_id=decided.get("closes_run_id")
-        )
+        # read anew: an answer that was lost gives the link as it was asked for
+        link = await self.platform.get(one)
+        if link["status"] == "submitted":
+            await self.platform.post(f"{one}/decision", version=link["version"], decision="approve")
+            link = await self.platform.get(one)
+        if link["status"] == "approved":
+            await self.platform.post(f"{one}/response", accept=True)
         self.links.append(await self.platform.get(one))
+        bound = {"handoff_link_id": link["id"]} if kind == "execution" else {}
+        if await self.begin(target, **bound) and kind != "execution":
+            await self.say(target, BEGIN)  # Execution goes on by itself
         await self.refresh(source)
         self.sent[source.id] = _handed(source)
         return target
@@ -1035,10 +1058,7 @@ class Run:
             [option("predict_or_test", test, "outcome"),
              option("explore", "I only want to know the table")],
         )  # fmt: skip
-        await self.platform.post(
-            f"{space.path}/data/open", version_id=intake["id"], purpose=got["do"],
-            outcome=got.get("outcome"),
-        )  # fmt: skip
+        await self.open(space, intake, got["do"], got.get("outcome"))
         await self.job(space, "checks", dataset_version_id=intake["id"])
         document = read_json(self.desk / "desk.json")["document"]
         brief = (self.desk / "brief.md").read_text(encoding="utf-8")
@@ -1070,10 +1090,7 @@ class Run:
         another Workspace needs to be run alone."""
         versions, intake = await self.upload()
         space = await self.workspace("data")
-        await self.platform.post(
-            f"{space.path}/data/open",
-            version_id=intake["id"], purpose="predict_or_test", outcome=given["outcome"],
-        )  # fmt: skip
+        await self.open(space, intake, "predict_or_test", given["outcome"])
         read = {"dataset_version_id": intake["id"]}
         await self.job(space, "checks", **read)
         document = read_json(self.desk / "desk.json")["document"]
@@ -1266,6 +1283,7 @@ class Run:
             },
         }  # fmt: skip
         space = await self.workspace("design")
+        await self.begin(space)
         await self.platform.post(
             f"{space.path}/design/designs/from-input",
             title="The comparison of the brief", hypothesis_id="H1", input=document,

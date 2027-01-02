@@ -327,6 +327,13 @@ def test_a_question_corrected_while_design_works_is_sent_on_again_once():
 
     class Platform:
         async def get(self, path):
+            if path == "/d/runs":
+                return [{"id": "works", "number": 1, "status": "running"}]
+            if path.endswith("/links/link"):
+                done = {p.rsplit("/", 1)[1] for p, _ in told}
+                status = "accepted" if "response" in done else "approved"
+                return {"id": "link", "version": 1,
+                        "status": status if "decision" in done else "submitted"}  # fmt: skip
             return [{"id": "run", "number": 2, "status": "completed"}] if "/runs" in path else []
 
         async def post(self, path, **body):
@@ -792,7 +799,7 @@ def test_two_runs_of_one_desk_at_once_each_read_only_their_own_person(tmp_path, 
             return httpx.Response(200, json={"data": {"csrf_token": "t"}})
         if path.endswith("/versions"):
             return httpx.Response(200, json={"data": [{"id": "v", "column_names": ["y"]}]})
-        if request.method == "POST" and not path.endswith("/data/open"):
+        if request.method == "POST" and not path.endswith("/runs"):
             return httpx.Response(
                 200, json={"data": {"id": "00000000-0000-0000-0000-00000000000a"}}
             )

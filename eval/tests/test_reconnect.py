@@ -299,7 +299,8 @@ def test_the_seal_is_opened_once_and_one_package_made_when_their_answers_are_los
     assert done["open_seal"] == 1 and done["package"] == 1, done
     dropped = [c for c in run.platform.calls if c["status"] == "lost" and c["method"] == "POST"]
     lost = {c["path"].rsplit("/", 1)[-1]: c["recovery"] for c in dropped}
-    assert {"seal", "package", "links", "decision", "response"} <= set(lost), lost
+    # the locked plan was approved with its lock: its link needs no decision and no answer
+    assert {"seal", "package", "links", "runs"} <= set(lost), lost
     # on a slow machine a conclusion may come before the platform froze the reading: refused, so
     # nothing of it is recorded and it is truly sent again
     lost.pop("conclusions", None)
