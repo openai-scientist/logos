@@ -1320,8 +1320,15 @@ async def mark_stale_after_params(
     made and what was built on them; nothing runs again by itself. Returns how many objects of
     this Workspace were marked."""
     why = f"threshold {change.get('field')} changed. Nothing reruns by itself"
-    return await _mark_stale(app_state, workspace_id, "data.paramschange", change["id"],
-                             change.get("version", 1), computed, why)
+    return await _mark_stale(
+        app_state,
+        workspace_id,
+        "data.paramschange",
+        change["id"],
+        change.get("version", 1),
+        computed,
+        why,
+    )
 
 
 async def mark_stale_after_role(
@@ -1332,8 +1339,15 @@ async def mark_stale_after_role(
     if not computed:
         return 0
     why = f"the role of column {meaning.get('column')} changed to {meaning.get('role')}"
-    return await _mark_stale(app_state, workspace_id, "data.columnmeaning", meaning["id"],
-                             meaning.get("version", 1), computed, why)
+    return await _mark_stale(
+        app_state,
+        workspace_id,
+        "data.columnmeaning",
+        meaning["id"],
+        meaning.get("version", 1),
+        computed,
+        why,
+    )
 
 
 async def stale_after_defaults(
@@ -1370,14 +1384,20 @@ async def stale_after_defaults(
 
 
 async def _mark_stale(
-    app_state, workspace_id: UUID, kind: str, cause_id: str, version: int,
-    computed: list[str], why: str,
+    app_state,
+    workspace_id: UUID,
+    kind: str,
+    cause_id: str,
+    version: int,
+    computed: list[str],
+    why: str,
 ) -> int:
     async with study_writes(app_state, workspace_id) as db:
         from management.workspace.run_scope import data_floor
 
-        cause = objects.ref(kind, store.data_id(cause_id, workspace_id,
-                                               await data_floor(db, workspace_id)), version)
+        cause = objects.ref(
+            kind, store.data_id(cause_id, workspace_id, await data_floor(db, workspace_id)), version
+        )
         workspace = await db.get(Workspace, workspace_id)
         return await _stale_in(db, workspace, cause, computed, why)
 

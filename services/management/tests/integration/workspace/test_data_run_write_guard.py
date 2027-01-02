@@ -24,10 +24,16 @@ async def _thread(client, s, base):
 async def _event(harness, workspace_id, run_id, kind):
     async with study_writes(harness.app.state, UUID(workspace_id)) as db:
         await append_record(
-            db, UUID(workspace_id), kind=kind, object_id=run_id,
-            object_kind="workspace.run", version=1 if kind == "run.started" else 2,
+            db,
+            UUID(workspace_id),
+            kind=kind,
+            object_id=run_id,
+            object_kind="workspace.run",
+            version=1 if kind == "run.started" else 2,
             status="running" if kind == "run.started" else "completed",
-            payload={"data": {"number": 1}}, actor_kind="user", actor_user_id=None,
+            payload={"data": {"number": 1}},
+            actor_kind="user",
+            actor_user_id=None,
         )
 
 
@@ -55,8 +61,11 @@ async def test_job_finishing_after_run_does_not_append_completion(harness, monke
         finally:
             release.set()
             await worker.settle()
-        events = [r.kind for r in await records(harness, ws["id"])
-                  if (r.payload or {}).get("job_id") == job_id]
+        events = [
+            r.kind
+            for r in await records(harness, ws["id"])
+            if (r.payload or {}).get("job_id") == job_id
+        ]
         assert events == ["job.queued"]
 
 

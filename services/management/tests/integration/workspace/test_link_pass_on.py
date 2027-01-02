@@ -178,9 +178,7 @@ async def _hand_on(harness, user_id, s, data, run):
         user = await db.get(User, UUID(str(user_id)))
         source = await db.get(Workspace, UUID(data["id"]))
     principal = Principal(user=user, session=None, raw_secret="")
-    return await hand_on(
-        harness.app.state, principal, UUID(s.project["id"]), source, run["id"], ""
-    )
+    return await hand_on(harness.app.state, principal, UUID(s.project["id"]), source, run["id"], "")
 
 
 async def test_the_only_manager_hands_a_run_on_with_the_click_that_completes_it(
@@ -206,7 +204,11 @@ async def test_completing_a_run_answers_with_its_handoff(harness: Harness, monke
     async with harness.client() as client:
         s, ws, _, version = await _two_outcome_workspace(harness, client, "explore")
         run = await run_tests._start(
-            client, s, ws, aim="explore", outcome="y",
+            client,
+            s,
+            ws,
+            aim="explore",
+            outcome="y",
             inputs=[{"dataset_version_id": version, "role": "primary"}],
         )
         url = f"{s.base}/{ws['id']}/runs/{run['id']}/finish"
@@ -234,7 +236,11 @@ async def test_a_run_that_published_nothing_is_not_handed_on(harness: Harness):
     async with harness.client() as client:
         s, data, _, version = await _two_outcome_workspace(harness, client, "explore")
         run = await run_tests._start(
-            client, s, data, aim="explore", outcome="y",
+            client,
+            s,
+            data,
+            aim="explore",
+            outcome="y",
             inputs=[{"dataset_version_id": version, "role": "primary"}],
         )
         assert await _hand_on(harness, s.session["user"]["id"], s, data, run) is None

@@ -198,9 +198,7 @@ async def ran(runtime: Runtime, text: str, turn_id: str | None = None) -> tuple[
     """How a run of a reviewer ended, and what it said: a model that calls a tool it does not
     have, or answers out of shape, ends the review ``failed`` on the record, never in an error."""
     try:
-        outcome = await run_or_busy(
-            runtime, getattr(runtime, "model", None), text, turn_id=turn_id
-        )
+        outcome = await run_or_busy(runtime, getattr(runtime, "model", None), text, turn_id=turn_id)
     except AgentsException as error:
         return f"an error of the model ({type(error).__name__})", ""
     status, said = ended(outcome)

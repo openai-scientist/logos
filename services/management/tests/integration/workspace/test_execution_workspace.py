@@ -112,8 +112,6 @@ async def _start(client, s, ws: dict, **body) -> dict:
     return made.json()["data"]
 
 
-
-
 async def _lock(harness: Harness, design_ws: dict, view: dict, user_id, agreed=None) -> None:
     """The Project Manager's lock, as ``approve_design`` writes it: the Protocol the researcher
     submitted, committed with its hash. (Submission and approval are tested with the Design

@@ -135,12 +135,14 @@ class DataJobs:
             floor = await data_floor(db, workspace_id)
         existing = requested_run.get()
         run_token = requested_run.set(
-            existing if existing and existing[0] == workspace_id
+            existing
+            if existing and existing[0] == workspace_id
             else (workspace_id, current.id if current else "")
         )
         existing_floor = expected_data_floor.get()
         floor_token = expected_data_floor.set(
-            existing_floor if existing_floor and existing_floor[0] == workspace_id
+            existing_floor
+            if existing_floor and existing_floor[0] == workspace_id
             else (workspace_id, floor if expected_floor is None else expected_floor)
         )
         try:

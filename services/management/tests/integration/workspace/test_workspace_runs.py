@@ -152,6 +152,7 @@ async def _published_run(harness, client, *, sealed=False):
 
     purpose = "predict_or_test" if sealed else "explore"
     s = await study(harness, client)
+
     async def build():
         ws = await workspace(client, s)
         base = f"{s.base}/{ws['id']}/data"
@@ -161,21 +162,38 @@ async def _published_run(harness, client, *, sealed=False):
         assert upload.status_code == 201, upload.text
         version_id = await intake_of(client, s, upload.json()["data"])
         if sealed:
-            run = await _start(client, s, ws, title="Prepare the data", aim=purpose, outcome="y",
-                               inputs=[{"dataset_version_id": version_id}], defer_checks=True)
+            run = await _start(
+                client,
+                s,
+                ws,
+                title="Prepare the data",
+                aim=purpose,
+                outcome="y",
+                inputs=[{"dataset_version_id": version_id}],
+                defer_checks=True,
+            )
             seal = await client.post(
                 f"{base}/seal?run_id={run['id']}",
-                json={"method": "random", "fraction": 0.2}, headers=s.headers,
+                json={"method": "random", "fraction": 0.2},
+                headers=s.headers,
             )
             await _job(harness, client, base, seal)
             checks = await client.post(
                 f"{base}/checks?run_id={run['id']}",
-                json={"dataset_version_id": version_id, "outcome": "y"}, headers=s.headers,
+                json={"dataset_version_id": version_id, "outcome": "y"},
+                headers=s.headers,
             )
             await _job(harness, client, base, checks)
         else:
-            run = await _start(client, s, ws, title="Prepare the data", aim=purpose, outcome="y",
-                               inputs=[{"dataset_version_id": version_id, "role": "primary"}])
+            run = await _start(
+                client,
+                s,
+                ws,
+                title="Prepare the data",
+                aim=purpose,
+                outcome="y",
+                inputs=[{"dataset_version_id": version_id, "role": "primary"}],
+            )
             await jobs_of(harness.app.state).settle()
         token = requested_run.set((UUID(ws["id"]), run["id"]))
         try:

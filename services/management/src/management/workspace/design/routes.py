@@ -276,7 +276,7 @@ async def _ensure_editor(db, workspace: Workspace, design: Design, membership, u
 
 
 def _hypothesis_label(design: Design) -> str | None:
-    """"H1": the hypothesis's own short id, or its place in the input document; None when typed
+    """ "H1": the hypothesis's own short id, or its place in the input document; None when typed
     in by hand. The same rule the design's page shows."""
     hid = (design.question.hypothesis or {}).get("id")
     if not isinstance(hid, str) or not hid:

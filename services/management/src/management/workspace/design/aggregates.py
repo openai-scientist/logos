@@ -293,9 +293,7 @@ def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | N
     )
 
 
-def _plan_facts(
-    protocol: Protocol, whole, answered, explore, outcome, kept
-) -> dict[str, Any]:
+def _plan_facts(protocol: Protocol, whole, answered, explore, outcome, kept) -> dict[str, Any]:
     """What the analysis plan reports before any result, never with the outcome beside another
     column: the share missing of each column read (the outcome's on the exploration rows only;
     models are fitted on the other rows too, so theirs is counted on every row),

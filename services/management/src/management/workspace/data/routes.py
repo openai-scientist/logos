@@ -410,8 +410,12 @@ async def read_run_preview(
     decided = await stored_overrides(db, dataset.id)
     masked = mask(columns, rows, decided) if masking else None
     record_audit(
-        db, actor_user_id=principal.user.id, action="data.delivered",
-        resource_type="dataset_version", resource_id=version_id, project_id=project_id,
+        db,
+        actor_user_id=principal.user.id,
+        action="data.delivered",
+        resource_type="dataset_version",
+        resource_id=version_id,
+        project_id=project_id,
         details={"what": "dataset_preview", "dataset_id": str(dataset.id), "limit": 40},
     )
     await db.commit()
@@ -959,9 +963,7 @@ async def read_version_comparison(
     """Compare two clean version IDs from this run without creating a background job."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    found = await _run(
-        request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b)
-    )
+    found = await _run(request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b))
     return ok(found)
 
 

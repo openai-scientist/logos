@@ -37,14 +37,19 @@ def run_key(workspace_id: UUID) -> tuple[UUID, str | None]:
 
 
 async def finished_run(db: AsyncSession, workspace_id: UUID, run_id: str) -> bool:
-    return await db.scalar(
-        select(StudyRecord.id).where(
-            StudyRecord.workspace_id == workspace_id,
-            StudyRecord.object_kind == "workspace.run",
-            StudyRecord.object_id == run_id,
-            StudyRecord.kind == "run.finished",
-        ).execution_options(include_all_runs=True)
-    ) is not None
+    return (
+        await db.scalar(
+            select(StudyRecord.id)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.object_kind == "workspace.run",
+                StudyRecord.object_id == run_id,
+                StudyRecord.kind == "run.finished",
+            )
+            .execution_options(include_all_runs=True)
+        )
+        is not None
+    )
 
 
 async def ensure_runs_it(
@@ -84,7 +89,9 @@ async def _select_start(
     reading = studio_read.get() == requested and (not for_write or asking_after.get() == requested)
     if explicit and reading:
         start = await db.scalar(
-            select(StudyRecord).execution_options(include_all_runs=True).where(
+            select(StudyRecord)
+            .execution_options(include_all_runs=True)
+            .where(
                 StudyRecord.workspace_id == workspace_id,
                 StudyRecord.object_kind == "workspace.run",
                 StudyRecord.object_id == explicit,
@@ -160,11 +167,14 @@ def _scope_records(state) -> None:
         return
     workspace_id, run_id = requested
     if run_id:
+
         def predicate(row):
             return or_(row.workspace_id != workspace_id, row.run_id == run_id)
     else:
+
         def predicate(row):
             return or_(row.workspace_id != workspace_id, row.run_id.is_(None))
+
     state.statement = state.statement.options(
         with_loader_criteria(StudyRecord, predicate, include_aliases=True)
     )

@@ -28,7 +28,6 @@ async def save_spending(db, project_id, owner_id, **values):
     )
 
 
-
 # 2026-10-15 12:00 in Ho Chi Minh City (UTC+7).
 NOW = datetime(2026, 10, 15, 5, tzinfo=UTC)
 

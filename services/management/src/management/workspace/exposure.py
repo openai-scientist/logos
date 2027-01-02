@@ -176,9 +176,9 @@ def columns_named(names: Iterable[str], *texts: str) -> list[str]:
 async def study_columns(db: AsyncSession, study_id: UUID) -> list[str]:
     """The columns of every data version the study's record holds."""
     rows = await db.scalars(
-        select(StudyRecord.payload).where(
-            StudyRecord.study_id == study_id, StudyRecord.object_kind == DATA_VERSION
-        ).execution_options(include_all_runs=True)
+        select(StudyRecord.payload)
+        .where(StudyRecord.study_id == study_id, StudyRecord.object_kind == DATA_VERSION)
+        .execution_options(include_all_runs=True)
     )
     versions = await versions_named(db, [n for payload in rows for n in _named(payload)])
     return sorted({c for v in versions for c in v.column_names or []})

@@ -33,7 +33,6 @@ async def _seed_coverage(harness: Harness, *, start: datetime, end: datetime) ->
         await db.commit()
 
 
-
 BASE = "/api/v1/admin/log-monitoring"
 
 

@@ -821,8 +821,12 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
             ]
             columns.extend(
                 # why it is hidden: it holds personal data, or it is the outcome kept closed
-                {"name": c, "dtype": "unknown", "hidden": True,
-                 "personal": c in private and c not in mine.outcomes}
+                {
+                    "name": c,
+                    "dtype": "unknown",
+                    "hidden": True,
+                    "personal": c in private and c not in mine.outcomes,
+                }
                 for c in sorted(hidden - set(frame.columns))
             )
             preview = frame.drop(columns=[c for c in hidden if c in frame.columns]).head(50)

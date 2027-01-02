@@ -116,28 +116,32 @@ def hypotheses_summary(record, data):
     del data
     asked = {q.id: q.model_dump(mode="json") for q in proposals.questions(record)}
     return [
-        with_size(record, {
-            "detail": _detail(record, h),
-            "title": _title(h.statement),
-            "claim": h.statement,
-            "role": "rival" if h.rival else "hypothesis",
-            "question_id": h.question,
-            "form": h.form,
-            "rationale": h.reasoning,
-            "rationale_display": [_title(line) for line in h.reasoning],
-            "grounds": h.grounds,
-            "chain": h.chain.model_dump(mode="json") if h.chain else None,
-            "refuted_if": h.refuted_if,
-            "rival_prediction": h.rival_prediction,
-            "prediction": h.prediction,
-            "sesoi": h.sesoi.model_dump(mode="json") if h.sesoi else None,
-            "zone": h.zone,
-            "unit": h.unit,
-            "test": h.test.model_dump(mode="json") if h.test else None,
-            "columns": h.columns,
-            "look": h.look,
-            "looked": h.looked,
-            "limits": h.limits,
-        }, asked.get(h.question))  # fmt: skip
+        with_size(
+            record,
+            {
+                "detail": _detail(record, h),
+                "title": _title(h.statement),
+                "claim": h.statement,
+                "role": "rival" if h.rival else "hypothesis",
+                "question_id": h.question,
+                "form": h.form,
+                "rationale": h.reasoning,
+                "rationale_display": [_title(line) for line in h.reasoning],
+                "grounds": h.grounds,
+                "chain": h.chain.model_dump(mode="json") if h.chain else None,
+                "refuted_if": h.refuted_if,
+                "rival_prediction": h.rival_prediction,
+                "prediction": h.prediction,
+                "sesoi": h.sesoi.model_dump(mode="json") if h.sesoi else None,
+                "zone": h.zone,
+                "unit": h.unit,
+                "test": h.test.model_dump(mode="json") if h.test else None,
+                "columns": h.columns,
+                "look": h.look,
+                "looked": h.looked,
+                "limits": h.limits,
+            },
+            asked.get(h.question),
+        )  # fmt: skip
         for h in proposals.hypotheses(record)
     ]

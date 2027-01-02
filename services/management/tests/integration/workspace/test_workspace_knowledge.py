@@ -28,8 +28,6 @@ async def _core(harness, ws, work):
     return await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), work, actor)
 
 
-
-
 def table(n_people: int = 60, visits: int = 4, seed: int = 4) -> bytes:
     rng = np.random.default_rng(seed)
     person = np.repeat(np.arange(n_people), visits)

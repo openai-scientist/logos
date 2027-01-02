@@ -242,7 +242,8 @@ async def page(app_state, db: AsyncSession, workspace: Workspace, run: Run, acto
         app_state, db, workspace.project_id, actor, wait, ending=run.id
     )
     query = select(StudyRecord).where(
-        StudyRecord.workspace_id == workspace.id, StudyRecord.run_id == run.id,
+        StudyRecord.workspace_id == workspace.id,
+        StudyRecord.run_id == run.id,
         StudyRecord.kind.in_((COMPUTE, INITIAL, CONCLUSION, "object.committed")),
     )
     if run.end_seq is not None:

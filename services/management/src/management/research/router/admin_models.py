@@ -503,7 +503,8 @@ async def test_model(
 @router.get("/integrations")
 async def get_integrations(
     request: Request,
-    principal: Principal = Depends(require_platform_admin), db=Depends(get_db, scope="function")
+    principal: Principal = Depends(require_platform_admin),
+    db=Depends(get_db, scope="function"),
 ):
     rows = await db.scalars(
         select(IntegrationSecret)

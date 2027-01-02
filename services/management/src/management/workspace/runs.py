@@ -242,7 +242,8 @@ async def ended_run(db: AsyncSession, workspace_id: UUID) -> Run | None:
 async def run_holding(db: AsyncSession, workspace_id: UUID, seq: int) -> Run | None:
     """The Run of ``workspace_id`` during which its record ``seq`` was written, or None."""
     row = await db.scalar(
-        select(StudyRecord).where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq == seq)
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq == seq)
         .execution_options(include_all_runs=True)
     )
     if row is None or row.run_id is None:
@@ -380,11 +381,13 @@ async def _binding_links(
     conditions: list[str] = []
     bound: list[str] = []
     for row in await db.scalars(
-        select(StudyRecord).where(
+        select(StudyRecord)
+        .where(
             StudyRecord.study_id == workspace.project_id,
             StudyRecord.object_kind == LINK,
             StudyRecord.status == "accepted",
-        ).execution_options(include_all_runs=True)
+        )
+        .execution_options(include_all_runs=True)
     ):
         data = row.payload.get("data") or {}
         if data.get("target", {}).get("workspace_id") != str(workspace.id):
@@ -661,7 +664,7 @@ async def _records_between(
     query = select(StudyRecord).where(
         StudyRecord.workspace_id == workspace_id,
         StudyRecord.run_id == run_id,
-        StudyRecord.seq > start
+        StudyRecord.seq > start,
     )
     if end is not None:
         query = query.where(StudyRecord.seq < end)
@@ -892,8 +895,8 @@ async def finish_run(
         **({"handoff": True} if handoff else {}),
         **({"data_revision": data_revision} if data_revision is not None else {}),
         "reason": (reason or "").strip() or None,
-        "datasets": (run.data.get("datasets") or []) if workspace.kind == "data"
-        and (run.data.get("plan") or {}).get("fresh_data")
+        "datasets": (run.data.get("datasets") or [])
+        if workspace.kind == "data" and (run.data.get("plan") or {}).get("fresh_data")
         else await datasets_of(db, workspace, inputs),
         "outputs": await described_outputs(db, rows),
         "metrics": await metrics_of(db, rows, run.started.created_at, finished_at),
@@ -951,8 +954,12 @@ async def finish_run(
 def goal_review(rows: list[StudyRecord]) -> dict[str, Any] | None:
     """Only a completed assistant turn can leave a goal decision for the researcher."""
     end = next(
-        (r for r in reversed(rows) if r.kind in ("turn.started", "turn.finished")
-         and r.payload.get("role") == "assistant"), None
+        (
+            r
+            for r in reversed(rows)
+            if r.kind in ("turn.started", "turn.finished") and r.payload.get("role") == "assistant"
+        ),
+        None,
     )
     if end is None or end.kind != "turn.finished" or end.payload.get("status") != "done":
         return None
@@ -961,19 +968,29 @@ def goal_review(rows: list[StudyRecord]) -> dict[str, Any] | None:
         if row.kind in ("run.goal_updated", "phase.entered", "run.finished"):
             break
         if row.kind == "data.goal_review":
-            return {"seq": row.seq, "reason": row.payload["reason"],
-                    "suggestion": row.payload["suggestion"]}
+            return {
+                "seq": row.seq,
+                "reason": row.payload["reason"],
+                "suggestion": row.payload["suggestion"],
+            }
         if row.kind == "turn.started" and row.payload.get("role") == "assistant":
             break
-        if (row.kind == "message.done" and row.payload.get("role") == "assistant"
-                and row.payload.get("turn_id") == end.payload.get("turn_id") and not last_reply):
+        if (
+            row.kind == "message.done"
+            and row.payload.get("role") == "assistant"
+            and row.payload.get("turn_id") == end.payload.get("turn_id")
+            and not last_reply
+        ):
             last_reply = row
     # Older turns had no structured review. Only offer a choice for an explicit
     # replacement request alongside a conflicting dataset. Never act on prose.
     if last_reply:
         text = str(last_reply.payload.get("text", "")).lower()
-        if ("dataset" in text and "upload or connect" in text
-                and any(x in text for x in ("still contains", "do not match", "remains blocked"))):
+        if (
+            "dataset" in text
+            and "upload or connect" in text
+            and any(x in text for x in ("still contains", "do not match", "remains blocked"))
+        ):
             why = "The selected dataset does not match the research goal."
             return {"seq": last_reply.seq, "reason": why, "suggestion": None}
     return None

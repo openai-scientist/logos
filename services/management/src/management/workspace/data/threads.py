@@ -97,11 +97,7 @@ async def threads(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]]:
 async def thread_of(db: AsyncSession, workspace_id: UUID, thread_id: UUID):
     thread = await db.get(WorkspaceExplorationThread, thread_id)
     run_id = await selected_run_id(db, workspace_id)
-    if (
-        thread is None
-        or thread.workspace_id != workspace_id
-        or thread.run_id != run_id
-    ):
+    if thread is None or thread.workspace_id != workspace_id or thread.run_id != run_id:
         raise APIError(404, "NOT_FOUND", "Thread was not found")
     return thread
 
@@ -119,8 +115,10 @@ async def create(
         have = await threads(db, workspace_id)
         title = f"Thread {len(have) + 1}"
     thread = WorkspaceExplorationThread(
-        workspace_id=workspace_id, run_id=await selected_run_id(db, workspace_id),
-        title=title, created_by=by,
+        workspace_id=workspace_id,
+        run_id=await selected_run_id(db, workspace_id),
+        title=title,
+        created_by=by,
     )
     db.add(thread)
     await db.flush()

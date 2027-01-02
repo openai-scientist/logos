@@ -57,7 +57,6 @@ def _on_a_card(toolkit):
     ]
 
 
-
 QUESTION = {
     "question_type": "compare_methods",
     "text": "Does class weighting beat no handling on average precision?",

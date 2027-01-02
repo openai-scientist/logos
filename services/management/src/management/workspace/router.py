@@ -353,7 +353,8 @@ async def list_workspaces(
 ) -> ApiResponse[list[WorkspaceItem]]:
     await require_project_access(db, principal, project_id)
     rows = await db.scalars(
-        select(Workspace).where(Workspace.project_id == project_id)
+        select(Workspace)
+        .where(Workspace.project_id == project_id)
         .order_by(Workspace.created_at, Workspace.id)
     )
     return ok([workspace_item(row) for row in rows])
@@ -612,8 +613,12 @@ async def send_turn(
     await ensure_turn_allowed(request.app.state, db, project_id)
     await agent_model(request.app.state, workspace.id, Role(session.role))
     session = await set_running(
-        request.app.state, workspace_id, session.id, waiting=False,
-        run_actor=principal.user.id, run_title=body.text,
+        request.app.state,
+        workspace_id,
+        session.id,
+        waiting=False,
+        run_actor=principal.user.id,
+        run_title=body.text,
     )
     try:
         runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)

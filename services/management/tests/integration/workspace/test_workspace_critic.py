@@ -867,18 +867,25 @@ async def test_critique_cannot_write_after_its_run_finishes(harness: Harness):
             started.set()
             await release.wait()
             async with study_writes(harness.app.state, UUID(ws["id"])) as db:
-                await append_record(db, UUID(ws["id"]), kind="critic.stale_test",
-                                    payload={"summary": "late"}, actor_kind="user",
-                                    actor_user_id=UUID(s.session["user"]["id"]))
+                await append_record(
+                    db,
+                    UUID(ws["id"]),
+                    kind="critic.stale_test",
+                    payload={"summary": "late"},
+                    actor_kind="user",
+                    actor_user_id=UUID(s.session["user"]["id"]),
+                )
 
         manager = background_of(harness.app.state)
         scope = requested_run.set((UUID(ws["id"]), run_id))  # a review is of one Run
         assert manager.start(UUID(ws["id"]), delayed)
         requested_run.reset(scope)
         await started.wait()
-        finished = await client.post(f"{base}/{run_id}/finish",
-                                     json={"status": "stopped", "reason": "done"},
-                                     headers=s.headers)
+        finished = await client.post(
+            f"{base}/{run_id}/finish",
+            json={"status": "stopped", "reason": "done"},
+            headers=s.headers,
+        )
         assert finished.status_code == 200, finished.text
         release.set()
         await manager.settle()

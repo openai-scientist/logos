@@ -24,11 +24,15 @@ async def test_overlapping_runs_finish_independently(harness: Harness, kind: str
             from tests.integration.workspace.helpers import intake_of
             from tests.integration.workspace.test_workspace_data import table
 
-            uploaded = await upload_dataset(client, s.session, s.project["id"],
-                                            content=table(), filename="bank.csv")
+            uploaded = await upload_dataset(
+                client, s.session, s.project["id"], content=table(), filename="bank.csv"
+            )
             version = await intake_of(client, s, uploaded.json()["data"])
-            selection = {"inputs": [{"dataset_version_id": version}], "aim": "explore",
-                         "defer_checks": True}
+            selection = {
+                "inputs": [{"dataset_version_id": version}],
+                "aim": "explore",
+                "defer_checks": True,
+            }
         a, b = await asyncio.gather(
             client.post(url, json={"title": "A", **selection}, headers=s.headers),
             client.post(url, json={"title": "B", **selection}, headers=s.headers),
@@ -43,34 +47,52 @@ async def test_overlapping_runs_finish_independently(harness: Harness, kind: str
             try:
                 async with harness.factory() as db:
                     await append_record(
-                        db, UUID(ws["id"]), kind="test.marker", payload={"summary": run["title"]},
-                        actor_kind="user", actor_user_id=None,
+                        db,
+                        UUID(ws["id"]),
+                        kind="test.marker",
+                        payload={"summary": run["title"]},
+                        actor_kind="user",
+                        actor_user_id=None,
                     )
                     if run is second:
-                        db.add(AgentSession(workspace_id=UUID(ws["id"]), run_id=run["id"],
-                                            role="assistant", status="running"))
+                        db.add(
+                            AgentSession(
+                                workspace_id=UUID(ws["id"]),
+                                run_id=run["id"],
+                                role="assistant",
+                                status="running",
+                            )
+                        )
                     await db.commit()
             finally:
                 requested_run.reset(token)
         stopped = await client.post(
-            f"{url}/{first['id']}/finish", json={"status": "stopped", "reason": "done"},
+            f"{url}/{first['id']}/finish",
+            json={"status": "stopped", "reason": "done"},
             headers=s.headers,
         )
         assert stopped.status_code == 200, stopped.text
         remaining = await client.get(f"{url}/{second['id']}")
         assert remaining.status_code == 200, remaining.text
         assert remaining.json()["data"]["status"] == "running"
-        assert [row["payload"]["summary"] for row in remaining.json()["data"]["records"]
-                if row["kind"] == "test.marker"] == ["B"]
+        assert [
+            row["payload"]["summary"]
+            for row in remaining.json()["data"]["records"]
+            if row["kind"] == "test.marker"
+        ] == ["B"]
         stopped = await client.post(
-            f"{url}/{second['id']}/finish", json={"status": "stopped", "reason": "done"},
+            f"{url}/{second['id']}/finish",
+            json={"status": "stopped", "reason": "done"},
             headers=s.headers,
         )
         # a session a failure left marked as running works in no turn: it holds nobody back
         assert stopped.status_code == 200, stopped.text
         detail = await client.get(f"{url}/{first['id']}")
-        assert [row["payload"]["summary"] for row in detail.json()["data"]["records"]
-                if row["kind"] == "test.marker"] == ["A"]
+        assert [
+            row["payload"]["summary"]
+            for row in detail.json()["data"]["records"]
+            if row["kind"] == "test.marker"
+        ] == ["A"]
         listed = await client.get(url)
         assert [item["status"] for item in listed.json()["data"]] == ["stopped", "stopped"]
 

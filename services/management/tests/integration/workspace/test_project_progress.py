@@ -50,7 +50,11 @@ async def _step(harness, workspace_id, run_id, design_id, version, status, by, *
 async def _job(harness: Harness, workspace_id: UUID, run_id: str, kind: str, **payload) -> None:
     async with study_writes(harness.app.state, workspace_id) as db:
         row = await append_record(
-            db, workspace_id, kind=kind, payload=payload, actor_kind="platform",
+            db,
+            workspace_id,
+            kind=kind,
+            payload=payload,
+            actor_kind="platform",
             actor_user_id=None,
         )
         row.run_id = run_id

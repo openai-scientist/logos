@@ -139,9 +139,12 @@ async def question_run_source(
     try:
         row = await current(db, workspace.project_id, link_id)
         data = row.payload.get("data") or {}
-        if (row.status != ACCEPTED or workspace.kind != "question"
-                or data.get("target", {}).get("workspace_id") != str(workspace.id)
-                or data.get("source", {}).get("kind") != "data"):
+        if (
+            row.status != ACCEPTED
+            or workspace.kind != "question"
+            or data.get("target", {}).get("workspace_id") != str(workspace.id)
+            or data.get("source", {}).get("kind") != "data"
+        ):
             raise APIError(409, "HANDOFF_UNAVAILABLE", "Select an accepted Data to Question link")
         selection = data.get("question_intake")
         response = data.get("response") or {}
@@ -152,12 +155,21 @@ async def question_run_source(
             raise APIError(409, "HANDOFF_UNAVAILABLE", "The accepted link has no data intake")
         await intake.check_documents(db, workspace.project_id, selection)
         chosen = approved[0]
-        pin = next((pin for pin in await objects.active_inputs(db, workspace.id)
-                    if str(pin.id) == pins[0]), None)
+        pin = next(
+            (
+                pin
+                for pin in await objects.active_inputs(db, workspace.id)
+                if str(pin.id) == pins[0]
+            ),
+            None,
+        )
         source = data["source"]
-        if (pin is None or pin.object_id != chosen["object_id"]
-                or pin.version != chosen["version"]
-                or str(pin.source_workspace_id) != source["workspace_id"]):
+        if (
+            pin is None
+            or pin.object_id != chosen["object_id"]
+            or pin.version != chosen["version"]
+            or str(pin.source_workspace_id) != source["workspace_id"]
+        ):
             raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved input is no longer pinned")
         status = await objects.status_of(
             db, workspace.project_id, chosen["object_id"], chosen["version"]
@@ -167,28 +179,39 @@ async def question_run_source(
         publication = await approved_record(db, workspace.project_id, data, chosen)
         preview = data["items"][0]["preview"]
         binding = response.get("question_data") or {
-            **chosen, "workspace_id": source["workspace_id"], "run_id": source["run_id"],
+            **chosen,
+            "workspace_id": source["workspace_id"],
+            "run_id": source["run_id"],
             "product_sha256": preview.get("product_sha256"),
             "dataset_version_id": preview.get("dataset_version_id"),
-            "dataset_sha256": preview.get("dataset_sha256"), "input_id": pins[0],
+            "dataset_sha256": preview.get("dataset_sha256"),
+            "input_id": pins[0],
         }
-        if (binding.get("input_id") != pins[0] or binding.get("object_id") != chosen["object_id"]
-                or binding.get("version") != chosen["version"]
-                or binding.get("workspace_id") != source["workspace_id"]
-                or binding.get("run_id") != source["run_id"]):
+        if (
+            binding.get("input_id") != pins[0]
+            or binding.get("object_id") != chosen["object_id"]
+            or binding.get("version") != chosen["version"]
+            or binding.get("workspace_id") != source["workspace_id"]
+            or binding.get("run_id") != source["run_id"]
+        ):
             raise APIError(409, "HANDOFF_UNAVAILABLE", "The accepted input does not match its link")
         unavailable = await intake.unavailable_publication(
             db, publication, products.verified(publication), binding
         )
         if unavailable:
             raise APIError(409, "HANDOFF_UNAVAILABLE", unavailable)
-        lineage = {"link": {"id": link_id, "version": row.version,
-                            "source_workspace_id": source["workspace_id"],
-                            "source_run_id": source["run_id"],
-                            "source_run_number": source["run_number"],
-                            "approved_by": decision["by"],
-                            "decided_on": decision["on_version"]},
-                   "bound_by_links": [link_id]}
+        lineage = {
+            "link": {
+                "id": link_id,
+                "version": row.version,
+                "source_workspace_id": source["workspace_id"],
+                "source_run_id": source["run_id"],
+                "source_run_number": source["run_number"],
+                "approved_by": decision["by"],
+                "decided_on": decision["on_version"],
+            },
+            "bound_by_links": [link_id],
+        }
         return selection, binding, lineage, list(decision.get("conditions") or [])
     finally:
         requested_run.reset(token)
@@ -693,11 +716,7 @@ async def handed_by(
     data = row.payload.get("data") or {}
     pins = set((data.get("response") or {}).get("pins") or [])
     handed = [i for i in inputs if i["input_id"] in pins]
-    if (
-        row.status != ACCEPTED
-        or data["target"]["workspace_id"] != str(workspace.id)
-        or not handed
-    ):
+    if row.status != ACCEPTED or data["target"]["workspace_id"] != str(workspace.id) or not handed:
         raise APIError(409, "HANDOFF_UNAVAILABLE", wanted)
     source, decision = data["source"], data["decision"]
     return handed, {

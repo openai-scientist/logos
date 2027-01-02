@@ -778,11 +778,13 @@ def locked_family(protocol: dict[str, Any]) -> str | None:
 async def _locked(db: AsyncSession, project_id: UUID) -> list[tuple[str, dict[str, Any]]]:
     """The id and the plan of every design of the project that was locked."""
     rows = await db.scalars(
-        select(StudyRecord).where(
+        select(StudyRecord)
+        .where(
             StudyRecord.study_id == project_id,
             StudyRecord.object_kind == KIND,
             StudyRecord.kind == "object.committed",
-        ).execution_options(include_all_runs=True)
+        )
+        .execution_options(include_all_runs=True)
     )
     return [(r.object_id, (r.payload.get("data") or {}).get("protocol") or {}) for r in rows]
 

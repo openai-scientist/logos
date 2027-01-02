@@ -35,8 +35,6 @@ async def raw_invite(client: AsyncClient, session: dict, project_id: str, email:
     )
 
 
-
-
 async def expire(harness: Harness, membership_id: str) -> None:
     async with harness.factory() as db:
         await db.execute(

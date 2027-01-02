@@ -17,9 +17,14 @@ async def test_goal_review(harness, action):
         study, workspace, _, version = await _fresh(harness, client)
         base = _runs(study, workspace)
         made = await client.post(
-            base, headers=study.headers,
-            json={"title": "Review", "purpose": "Forecast rentals", "aim": "explore",
-                  "inputs": [{"dataset_version_id": version}]},
+            base,
+            headers=study.headers,
+            json={
+                "title": "Review",
+                "purpose": "Forecast rentals",
+                "aim": "explore",
+                "inputs": [{"dataset_version_id": version}],
+            },
         )
         assert made.status_code == 201
         await _done(harness)
@@ -36,7 +41,11 @@ async def test_goal_review(harness, action):
                 ]
                 for kind, fields in events:
                     await append_record(
-                        db, wid, kind=kind, actor_kind="agent", actor_user_id=None,
+                        db,
+                        wid,
+                        kind=kind,
+                        actor_kind="agent",
+                        actor_user_id=None,
                         payload={"role": "assistant", "turn_id": "review", **fields},
                     )
         finally:
@@ -65,10 +74,14 @@ def test_legacy_goal_review_uses_the_last_assistant_turn_only():
 
     records = [
         event(1, "turn.started"),
-        event(2, "message.done", text=(
-            "The workspace still contains the previous dataset. "
-            "Please upload or connect the intended data."
-        )),
+        event(
+            2,
+            "message.done",
+            text=(
+                "The workspace still contains the previous dataset. "
+                "Please upload or connect the intended data."
+            ),
+        ),
         event(3, "turn.finished", status="done"),
     ]
     assert goal_review(records)["seq"] == 2

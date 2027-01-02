@@ -89,11 +89,15 @@ def in_table(record) -> list[dict[str, Any]]:
     found = []
     for column in frame.columns:
         cells = frame[column]
-        if column in work.protected or not (
-            pd.api.types.is_numeric_dtype(cells)
-            or pd.api.types.is_string_dtype(cells)
-            or cells.dtype == object
-        ) or pd.api.types.is_bool_dtype(cells):
+        if (
+            column in work.protected
+            or not (
+                pd.api.types.is_numeric_dtype(cells)
+                or pd.api.types.is_string_dtype(cells)
+                or cells.dtype == object
+            )
+            or pd.api.types.is_bool_dtype(cells)
+        ):
             continue
         if declared.get(column):
             cells = cells.mask(declared_mask(cells, declared[column]))

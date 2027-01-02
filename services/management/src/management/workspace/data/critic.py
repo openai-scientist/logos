@@ -1564,9 +1564,7 @@ async def _answer_holds(context, actor, items: list[Any]) -> None:
     quote found word for word in a source document."""
 
     def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
-        library = {
-            data_id(f.id, context.workspace_id, record.floor) for f in _library(record)
-        }
+        library = {data_id(f.id, context.workspace_id, record.floor) for f in _library(record)}
         return library, {d.sha256: d.text for d in record.items(Document)}
 
     library, docs = await _work_on(context, actor, read)

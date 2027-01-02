@@ -23,16 +23,29 @@ def upgrade() -> None:
     projects = sa.Table("projects", metadata, autoload_with=connection)
     workspaces = sa.Table("workspaces", metadata, autoload_with=connection)
     for project in connection.execute(sa.select(projects.c.id, projects.c.owner_user_id)):
-        existing = set(connection.execute(sa.select(workspaces.c.kind).where(
-            workspaces.c.project_id == project.id
-        )).scalars())
-        for kind, name in (("data", "Dataset"), ("question", "Hypothesis"),
-                           ("design", "Experimental Design"), ("execution", "Execution")):
+        existing = set(
+            connection.execute(
+                sa.select(workspaces.c.kind).where(workspaces.c.project_id == project.id)
+            ).scalars()
+        )
+        for kind, name in (
+            ("data", "Dataset"),
+            ("question", "Hypothesis"),
+            ("design", "Experimental Design"),
+            ("execution", "Execution"),
+        ):
             if kind not in existing:
-                connection.execute(workspaces.insert().values(
-                    id=uuid4(), project_id=project.id, kind=kind, name=name, last_seq=0,
-                    created_by=project.owner_user_id, created_at=datetime.now(UTC),
-                ))
+                connection.execute(
+                    workspaces.insert().values(
+                        id=uuid4(),
+                        project_id=project.id,
+                        kind=kind,
+                        name=name,
+                        last_seq=0,
+                        created_by=project.owner_user_id,
+                        created_at=datetime.now(UTC),
+                    )
+                )
 
 
 def downgrade() -> None:

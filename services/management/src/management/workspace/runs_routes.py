@@ -212,16 +212,20 @@ async def start_run(
         if chosen.primary is not None:
             await lock_project_scope(writes, project_id)
             version = await writes.scalar(
-                select(DatasetVersion).where(
-                    DatasetVersion.id == chosen.primary.dataset_version_id
-                ).with_for_update()
+                select(DatasetVersion)
+                .where(DatasetVersion.id == chosen.primary.dataset_version_id)
+                .with_for_update()
             )
             dataset = await writes.get(Dataset, version.dataset_id) if version else None
             named = chosen.described[0]
-            if (version is None or dataset is None or dataset.project_id != project_id
-                    or version.layout != named["layout"]
-                    or version.package_sha256 != named["package_sha256"]
-                    or version.output_sha256 != named["output_sha256"]):
+            if (
+                version is None
+                or dataset is None
+                or dataset.project_id != project_id
+                or version.layout != named["layout"]
+                or version.package_sha256 != named["package_sha256"]
+                or version.output_sha256 != named["output_sha256"]
+            ):
                 raise APIError(
                     409, "DATASET_CHANGED", "The selected dataset version changed; preview again"
                 )
@@ -273,7 +277,8 @@ async def start_run(
             kinds.kind_of(workspace.kind).received(app_state, workspace.id, principal.user.id)
     except BaseException as error:
         if not isinstance(error, APIError) or error.code not in (
-            "RUN_MISMATCH", "DATA_RUN_CHANGED"
+            "RUN_MISMATCH",
+            "DATA_RUN_CHANGED",
         ):
             await _fail(app_state, workspace.id, made.id, session, principal, error)
         raise
@@ -374,7 +379,11 @@ async def _fail(app_state, workspace_id: UUID, run_id: str, session, principal, 
     response_model=ApiResponse[dict[str, Any]],
 )
 async def resolve_goal(
-    project_id: UUID, workspace_id: UUID, run_id: str, body: GoalDecision, request: Request,
+    project_id: UUID,
+    workspace_id: UUID,
+    run_id: str,
+    body: GoalDecision,
+    request: Request,
     principal: Principal = Depends(require_active_csrf),
 ) -> ApiResponse[dict[str, Any]]:
     token = requested_run.set((workspace_id, run_id))
@@ -404,11 +413,18 @@ async def resolve_goal(
                 if not goal or goal == (run.item()["purpose"] or "").strip():
                     raise APIError(422, "GOAL_REQUIRED", "Enter a revised research goal.")
                 await append_record(
-                    db, workspace_id, kind="run.goal_updated",
-                    payload={"summary": "Research goal updated.", "purpose": goal,
-                             "review_seq": body.seq},
-                    actor_kind="user", actor_user_id=principal.user.id,
-                    object_kind=runs.RUN, object_id=run_id,
+                    db,
+                    workspace_id,
+                    kind="run.goal_updated",
+                    payload={
+                        "summary": "Research goal updated.",
+                        "purpose": goal,
+                        "review_seq": body.seq,
+                    },
+                    actor_kind="user",
+                    actor_user_id=principal.user.id,
+                    object_kind=runs.RUN,
+                    object_id=run_id,
                 )
         said = "Research goal updated" if body.action == "update" else "Run stopped"
         return ok({"action": body.action}, said)

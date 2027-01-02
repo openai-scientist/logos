@@ -342,7 +342,8 @@ async def load(
             held = None
     if held is None:
         found = await db.scalars(
-            core_events(workspace.id, KIND_PREFIX).where(StudyRecord.seq > floor)
+            core_events(workspace.id, KIND_PREFIX)
+            .where(StudyRecord.seq > floor)
             .order_by(StudyRecord.seq.asc())
         )
         lines = core_lines(found)
@@ -567,11 +568,12 @@ async def facts_of(db: AsyncSession, workspace: Workspace, until: int | None = N
         from management.workspace.runs import run_holding
 
         run = await run_holding(db, workspace.id, until)
-        floor = (run.start_seq if run and
-                 (run.data.get("plan") or {}).get("fresh_data") else 0)
-        query = (core_events(workspace.id, KIND_PREFIX)
-                 .where(StudyRecord.seq > floor, StudyRecord.seq <= until)
-                 .execution_options(include_all_runs=True))
+        floor = run.start_seq if run and (run.data.get("plan") or {}).get("fresh_data") else 0
+        query = (
+            core_events(workspace.id, KIND_PREFIX)
+            .where(StudyRecord.seq > floor, StudyRecord.seq <= until)
+            .execution_options(include_all_runs=True)
+        )
         if run is None:
             query = query.where(StudyRecord.run_id.is_(None))
         else:
