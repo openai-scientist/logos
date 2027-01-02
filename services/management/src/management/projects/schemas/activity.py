@@ -3,7 +3,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-ActivityCategory = Literal["research", "data", "members", "settings"]
+ActivityCategory = Literal["research", "data", "members", "settings", "billing"]
 
 
 class ActivityActor(BaseModel):
