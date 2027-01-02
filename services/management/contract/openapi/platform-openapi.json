@@ -180,7 +180,8 @@
               "research",
               "data",
               "members",
-              "settings"
+              "settings",
+              "billing"
             ],
             "title": "Category",
             "type": "string"
@@ -280,7 +281,8 @@
               "research",
               "data",
               "members",
-              "settings"
+              "settings",
+              "billing"
             ],
             "title": "Category",
             "type": "string"
@@ -1823,6 +1825,33 @@
         "title": "ApiResponse[OpenedWorkspace]",
         "type": "object"
       },
+      "ApiResponse_OrderOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/OrderOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[OrderOut]",
+        "type": "object"
+      },
       "ApiResponse_OutboxStatus_": {
         "properties": {
           "data": {
@@ -1904,6 +1933,33 @@
         "title": "ApiResponse[PapersListResponse]",
         "type": "object"
       },
+      "ApiResponse_PaymentAccountOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PaymentAccountOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[PaymentAccountOut]",
+        "type": "object"
+      },
       "ApiResponse_PersonalColumns_": {
         "properties": {
           "data": {
@@ -1983,6 +2039,33 @@
           "meta"
         ],
         "title": "ApiResponse[PrivacyStatement]",
+        "type": "object"
+      },
+      "ApiResponse_ProjectBilling_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ProjectBilling"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ProjectBilling]",
         "type": "object"
       },
       "ApiResponse_ProjectItem_": {
@@ -2199,6 +2282,33 @@
           "meta"
         ],
         "title": "ApiResponse[RecordItem]",
+        "type": "object"
+      },
+      "ApiResponse_RevenueOut_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/RevenueOut"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[RevenueOut]",
         "type": "object"
       },
       "ApiResponse_RevisionComparison_": {
@@ -2442,6 +2552,33 @@
           "meta"
         ],
         "title": "ApiResponse[TenantItem]",
+        "type": "object"
+      },
+      "ApiResponse_TestPayment_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TestPayment"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[TestPayment]",
         "type": "object"
       },
       "ApiResponse_TokenAllowance_": {
@@ -3578,6 +3715,37 @@
         "title": "ApiResponse[list[ProjectMemberItem]]",
         "type": "object"
       },
+      "ApiResponse_list_ProjectPlan__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectPlan"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[ProjectPlan]]",
+        "type": "object"
+      },
       "ApiResponse_list_ProjectProgress__": {
         "properties": {
           "data": {
@@ -3886,6 +4054,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[TokenRequestItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_TransferItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/TransferItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[TransferItem]]",
         "type": "object"
       },
       "ApiResponse_list_UserAdminItem__": {
@@ -4348,6 +4547,81 @@
           }
         },
         "title": "BigQueryConfig",
+        "type": "object"
+      },
+      "BillingSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "free_credits": {
+            "default": 1,
+            "maximum": 1000.0,
+            "minimum": 0.0,
+            "title": "Free Credits",
+            "type": "integer"
+          },
+          "plus_credits": {
+            "default": 3,
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000.0,
+            "title": "Plus Credits",
+            "type": "integer"
+          },
+          "plus_vnd": {
+            "default": 550000,
+            "maximum": 1000000000.0,
+            "minimum": 1000.0,
+            "title": "Plus Vnd",
+            "type": "integer"
+          },
+          "pro_credits": {
+            "default": 7,
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000.0,
+            "title": "Pro Credits",
+            "type": "integer"
+          },
+          "pro_vnd": {
+            "default": 1250000,
+            "maximum": 1000000000.0,
+            "minimum": 1000.0,
+            "title": "Pro Vnd",
+            "type": "integer"
+          },
+          "topup_credits": {
+            "default": 1,
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000.0,
+            "title": "Topup Credits",
+            "type": "integer"
+          },
+          "topup_months": {
+            "default": 12,
+            "maximum": 60.0,
+            "minimum": 1.0,
+            "title": "Topup Months",
+            "type": "integer"
+          },
+          "topup_vnd": {
+            "default": 200000,
+            "maximum": 1000000000.0,
+            "minimum": 1000.0,
+            "title": "Topup Vnd",
+            "type": "integer"
+          },
+          "vnd_per_usd": {
+            "default": 26200,
+            "maximum": 1000000.0,
+            "minimum": 1000.0,
+            "title": "Vnd Per Usd",
+            "type": "integer"
+          }
+        },
+        "title": "BillingSettings",
         "type": "object"
       },
       "Body_add_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions_post": {
@@ -5970,6 +6244,58 @@
           "config"
         ],
         "title": "CreatePrometheusConnection",
+        "type": "object"
+      },
+      "CreditGrantIn": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 1000.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: what the product has",
+            "title": "Credits"
+          },
+          "product": {
+            "enum": [
+              "plus",
+              "pro",
+              "topup"
+            ],
+            "title": "Product",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "transaction_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The unmatched transfer this settles",
+            "title": "Transaction Id"
+          }
+        },
+        "required": [
+          "product",
+          "reason"
+        ],
+        "title": "CreditGrantIn",
         "type": "object"
       },
       "CsrfToken": {
@@ -8274,6 +8600,49 @@
           "expires_at"
         ],
         "title": "GrantIn",
+        "type": "object"
+      },
+      "GrantItem": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "integer"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: these credits never end",
+            "title": "Expires At"
+          },
+          "kind": {
+            "enum": [
+              "plus",
+              "pro",
+              "free",
+              "topup"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "amount",
+          "used",
+          "expires_at"
+        ],
+        "title": "GrantItem",
         "type": "object"
       },
       "GrantOut": {
@@ -11277,7 +11646,10 @@
               "study_finished",
               "tokens_requested",
               "tokens_decided",
-              "documents_read"
+              "documents_read",
+              "studies_added",
+              "studies_low",
+              "plan_ending"
             ],
             "title": "Kind",
             "type": "string"
@@ -11534,6 +11906,126 @@
           "reason"
         ],
         "title": "Opening",
+        "type": "object"
+      },
+      "OrderIn": {
+        "additionalProperties": false,
+        "properties": {
+          "product": {
+            "enum": [
+              "plus",
+              "pro",
+              "topup"
+            ],
+            "title": "Product",
+            "type": "string"
+          }
+        },
+        "required": [
+          "product"
+        ],
+        "title": "OrderIn",
+        "type": "object"
+      },
+      "OrderOut": {
+        "properties": {
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "account_number": {
+            "title": "Account Number",
+            "type": "string"
+          },
+          "bank": {
+            "title": "Bank",
+            "type": "string"
+          },
+          "code": {
+            "description": "What the transfer must say",
+            "title": "Code",
+            "type": "string"
+          },
+          "credits": {
+            "title": "Credits",
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "paid_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paid At"
+          },
+          "product": {
+            "enum": [
+              "plus",
+              "pro",
+              "topup"
+            ],
+            "title": "Product",
+            "type": "string"
+          },
+          "qr_url": {
+            "title": "Qr Url",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "paid",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "test_mode": {
+            "description": "Paid in SePay's sandbox, without money",
+            "title": "Test Mode",
+            "type": "boolean"
+          },
+          "vnd": {
+            "title": "Vnd",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "product",
+          "credits",
+          "vnd",
+          "code",
+          "bank",
+          "account_number",
+          "account_name",
+          "qr_url",
+          "expires_at",
+          "paid_at",
+          "test_mode"
+        ],
+        "title": "OrderOut",
         "type": "object"
       },
       "OutboxStatus": {
@@ -11936,6 +12428,169 @@
         "title": "PasswordSecret",
         "type": "object"
       },
+      "PaymentAccountIn": {
+        "additionalProperties": false,
+        "properties": {
+          "account_name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "account_number": {
+            "description": "The account or virtual account paid into",
+            "pattern": "^[A-Za-z0-9]{4,50}$",
+            "title": "Account Number",
+            "type": "string"
+          },
+          "bank": {
+            "description": "As SePay names it, as MBBank",
+            "pattern": "^[A-Za-z0-9 ]{2,50}$",
+            "title": "Bank",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "sandbox_token": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 2000,
+                "minLength": 8,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: keep the saved one",
+            "title": "Sandbox Token"
+          },
+          "test_mode": {
+            "default": false,
+            "description": "Orders are paid in SePay's sandbox, into one of its accounts, without money",
+            "title": "Test Mode",
+            "type": "boolean"
+          },
+          "webhook_secret": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 500,
+                "minLength": 8,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: keep the saved one",
+            "title": "Webhook Secret"
+          }
+        },
+        "required": [
+          "enabled",
+          "bank",
+          "account_number"
+        ],
+        "title": "PaymentAccountIn",
+        "type": "object"
+      },
+      "PaymentAccountOut": {
+        "properties": {
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "account_number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Number"
+          },
+          "bank": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bank"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "sandbox_token_saved": {
+            "description": "The token itself is never returned",
+            "title": "Sandbox Token Saved",
+            "type": "boolean"
+          },
+          "secret_saved": {
+            "description": "The secret itself is never returned",
+            "title": "Secret Saved",
+            "type": "boolean"
+          },
+          "secret_unreadable": {
+            "description": "Saved under another server key: save both again",
+            "title": "Secret Unreadable",
+            "type": "boolean"
+          },
+          "test_mode": {
+            "title": "Test Mode",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "enabled",
+          "test_mode",
+          "bank",
+          "account_number",
+          "account_name",
+          "secret_saved",
+          "sandbox_token_saved",
+          "secret_unreadable",
+          "updated_at"
+        ],
+        "title": "PaymentAccountOut",
+        "type": "object"
+      },
       "PersonalColumn": {
         "properties": {
           "column": {
@@ -12115,6 +12770,21 @@
             },
             "title": "Allowed Signup Domains",
             "type": "array"
+          },
+          "billing": {
+            "$ref": "#/components/schemas/BillingSettings",
+            "default": {
+              "enabled": false,
+              "free_credits": 1,
+              "plus_credits": 3,
+              "plus_vnd": 550000,
+              "pro_credits": 7,
+              "pro_vnd": 1250000,
+              "topup_credits": 1,
+              "topup_months": 12,
+              "topup_vnd": 200000,
+              "vnd_per_usd": 26200
+            }
           },
           "credits_per_million_tokens": {
             "default": 1000000,
@@ -12354,6 +13024,34 @@
         "title": "PrivacyStatement",
         "type": "object"
       },
+      "ProductItem": {
+        "properties": {
+          "credits": {
+            "title": "Credits",
+            "type": "integer"
+          },
+          "product": {
+            "enum": [
+              "plus",
+              "pro",
+              "topup"
+            ],
+            "title": "Product",
+            "type": "string"
+          },
+          "vnd": {
+            "title": "Vnd",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "product",
+          "credits",
+          "vnd"
+        ],
+        "title": "ProductItem",
+        "type": "object"
+      },
       "ProfilePatch": {
         "additionalProperties": false,
         "properties": {
@@ -12571,6 +13269,80 @@
           "columns"
         ],
         "title": "ProfileViews",
+        "type": "object"
+      },
+      "ProjectBilling": {
+        "properties": {
+          "credits_left": {
+            "description": "One credit is one whole study",
+            "title": "Credits Left",
+            "type": "integer"
+          },
+          "credits_total": {
+            "description": "What the credits in force were when given",
+            "title": "Credits Total",
+            "type": "integer"
+          },
+          "enabled": {
+            "description": "False: credits stop nothing yet",
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "grants": {
+            "description": "In the order they are spent",
+            "items": {
+              "$ref": "#/components/schemas/GrantItem"
+            },
+            "title": "Grants",
+            "type": "array"
+          },
+          "payment_on": {
+            "description": "False: an administrator adds credits by hand",
+            "title": "Payment On",
+            "type": "boolean"
+          },
+          "plan": {
+            "description": "The largest in force with credits left",
+            "enum": [
+              "free",
+              "plus",
+              "pro"
+            ],
+            "title": "Plan",
+            "type": "string"
+          },
+          "plan_ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Months paid ahead included",
+            "title": "Plan Ends At"
+          },
+          "products": {
+            "items": {
+              "$ref": "#/components/schemas/ProductItem"
+            },
+            "title": "Products",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "plan",
+          "plan_ends_at",
+          "credits_left",
+          "credits_total",
+          "grants",
+          "products",
+          "payment_on"
+        ],
+        "title": "ProjectBilling",
         "type": "object"
       },
       "ProjectCreate": {
@@ -13215,6 +13987,57 @@
           "avatar_url"
         ],
         "title": "ProjectPerson",
+        "type": "object"
+      },
+      "ProjectPlan": {
+        "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "credits_left": {
+            "title": "Credits Left",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "plan": {
+            "enum": [
+              "free",
+              "plus",
+              "pro"
+            ],
+            "title": "Plan",
+            "type": "string"
+          },
+          "plan_ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Ends At"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "name",
+          "archived",
+          "plan",
+          "plan_ends_at",
+          "credits_left"
+        ],
+        "title": "ProjectPlan",
         "type": "object"
       },
       "ProjectProgress": {
@@ -14949,6 +15772,280 @@
           "version"
         ],
         "title": "ReturnBody",
+        "type": "object"
+      },
+      "RevenueOut": {
+        "properties": {
+          "ai_cost_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated; null while no token price is entered",
+            "title": "Ai Cost Vnd"
+          },
+          "payments": {
+            "title": "Payments",
+            "type": "integer"
+          },
+          "periods": {
+            "description": "Days or months with nothing included",
+            "items": {
+              "$ref": "#/components/schemas/RevenuePeriod"
+            },
+            "title": "Periods",
+            "type": "array"
+          },
+          "products": {
+            "description": "Most revenue first",
+            "items": {
+              "$ref": "#/components/schemas/RevenueProduct"
+            },
+            "title": "Products",
+            "type": "array"
+          },
+          "profit_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Revenue less the estimated AI cost",
+            "title": "Profit Vnd"
+          },
+          "projects": {
+            "description": "Most revenue first, then most tokens; at most 100",
+            "items": {
+              "$ref": "#/components/schemas/RevenueProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "revenue_vnd": {
+            "description": "Transfers that were credited or settled by hand",
+            "title": "Revenue Vnd",
+            "type": "integer"
+          },
+          "studies_sold": {
+            "title": "Studies Sold",
+            "type": "integer"
+          },
+          "studies_started": {
+            "title": "Studies Started",
+            "type": "integer"
+          },
+          "test_payments": {
+            "description": "Sandbox payments of the window, counted or not",
+            "title": "Test Payments",
+            "type": "integer"
+          },
+          "test_vnd": {
+            "title": "Test Vnd",
+            "type": "integer"
+          },
+          "tokens": {
+            "description": "Model tokens (input + output), whoever used them",
+            "title": "Tokens",
+            "type": "integer"
+          },
+          "unit": {
+            "enum": [
+              "day",
+              "month"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "usd_per_million_tokens": {
+            "title": "Usd Per Million Tokens",
+            "type": "number"
+          },
+          "vnd_per_usd": {
+            "description": "Today's rate, used for the AI cost",
+            "title": "Vnd Per Usd",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revenue_vnd",
+          "tokens",
+          "ai_cost_vnd",
+          "profit_vnd",
+          "payments",
+          "studies_sold",
+          "studies_started",
+          "test_payments",
+          "test_vnd",
+          "usd_per_million_tokens",
+          "vnd_per_usd",
+          "unit",
+          "periods",
+          "products",
+          "projects"
+        ],
+        "title": "RevenueOut",
+        "type": "object"
+      },
+      "RevenuePeriod": {
+        "properties": {
+          "ai_cost_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated; null while no token price is entered",
+            "title": "Ai Cost Vnd"
+          },
+          "profit_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Revenue less the estimated AI cost",
+            "title": "Profit Vnd"
+          },
+          "revenue_vnd": {
+            "description": "Transfers that were credited or settled by hand",
+            "title": "Revenue Vnd",
+            "type": "integer"
+          },
+          "start": {
+            "description": "The day, or the first day of the month",
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "tokens": {
+            "description": "Model tokens (input + output), whoever used them",
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revenue_vnd",
+          "tokens",
+          "ai_cost_vnd",
+          "profit_vnd",
+          "start"
+        ],
+        "title": "RevenuePeriod",
+        "type": "object"
+      },
+      "RevenueProduct": {
+        "properties": {
+          "payments": {
+            "title": "Payments",
+            "type": "integer"
+          },
+          "product": {
+            "description": "`by_hand`: a transfer an administrator settled",
+            "enum": [
+              "plus",
+              "pro",
+              "topup",
+              "by_hand"
+            ],
+            "title": "Product",
+            "type": "string"
+          },
+          "revenue_vnd": {
+            "title": "Revenue Vnd",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "product",
+          "payments",
+          "revenue_vnd"
+        ],
+        "title": "RevenueProduct",
+        "type": "object"
+      },
+      "RevenueProject": {
+        "properties": {
+          "ai_cost_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Estimated; null while no token price is entered",
+            "title": "Ai Cost Vnd"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: the project was deleted",
+            "title": "Name"
+          },
+          "profit_vnd": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Revenue less the estimated AI cost",
+            "title": "Profit Vnd"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: transfers that were settled by hand",
+            "title": "Project Id"
+          },
+          "revenue_vnd": {
+            "description": "Transfers that were credited or settled by hand",
+            "title": "Revenue Vnd",
+            "type": "integer"
+          },
+          "tokens": {
+            "description": "Model tokens (input + output), whoever used them",
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revenue_vnd",
+          "tokens",
+          "ai_cost_vnd",
+          "profit_vnd",
+          "project_id",
+          "name"
+        ],
+        "title": "RevenueProject",
         "type": "object"
       },
       "RevisionComparison": {
@@ -17476,6 +18573,72 @@
         "title": "TenantItem",
         "type": "object"
       },
+      "TestPayment": {
+        "description": "An order as the test payment page shows it: nothing of the project or the buyer.",
+        "properties": {
+          "account_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account Name"
+          },
+          "account_number": {
+            "title": "Account Number",
+            "type": "string"
+          },
+          "bank": {
+            "title": "Bank",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "credits": {
+            "title": "Credits",
+            "type": "integer"
+          },
+          "product": {
+            "enum": [
+              "plus",
+              "pro",
+              "topup"
+            ],
+            "title": "Product",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "paid",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "vnd": {
+            "title": "Vnd",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "product",
+          "credits",
+          "vnd",
+          "code",
+          "bank",
+          "account_number",
+          "account_name"
+        ],
+        "title": "TestPayment",
+        "type": "object"
+      },
       "ThreadAsk": {
         "properties": {
           "parent_step_id": {
@@ -17991,6 +19154,76 @@
           "token_limit"
         ],
         "title": "TokenRequestItem",
+        "type": "object"
+      },
+      "TransferItem": {
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "integer"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Order Id"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference"
+          }
+        },
+        "required": [
+          "id",
+          "amount",
+          "content",
+          "reference",
+          "outcome",
+          "order_id",
+          "project_id",
+          "received_at"
+        ],
+        "title": "TransferItem",
         "type": "object"
       },
       "TurnCreate": {
@@ -19924,6 +21157,355 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/billing/payment-account": {
+      "get": {
+        "description": "Platform Admin only. Says whether a webhook secret is saved, never the secret.",
+        "operationId": "read_payment_account_api_v1_admin_billing_payment_account_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PaymentAccountOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The bank account that plans are paid to",
+        "tags": [
+          "billing"
+        ]
+      },
+      "put": {
+        "operationId": "put_payment_account_api_v1_admin_billing_payment_account_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentAccountIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PaymentAccountOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Needs a recent sign-in (REAUTH_REQUIRED)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "On without a secret (SECRET_REQUIRED), or test mode without an account in SePay's sandbox (SANDBOX_REFUSED, SANDBOX_ACCOUNT_UNKNOWN)"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The server cannot encrypt secrets"
+          }
+        },
+        "summary": "Set the bank account that plans are paid to",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/admin/billing/projects": {
+      "get": {
+        "description": "Platform Admin only. By name.",
+        "operationId": "list_project_plans_api_v1_admin_billing_projects_get",
+        "parameters": [
+          {
+            "description": "In the project's name",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 120,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "In the project's name",
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ProjectPlan__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Every project's plan and the studies it has left",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/admin/billing/projects/{project_id}/grants": {
+      "post": {
+        "description": "Platform Admin only. With `transaction_id`, settles a transfer nobody matched.",
+        "operationId": "grant_api_v1_admin_billing_projects__project_id__grants_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreditGrantIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ProjectBilling_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Give a project a month of a plan or a single study by hand",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/admin/billing/revenue": {
+      "get": {
+        "description": "Platform Admin only. Revenue is the money of transfers by when they arrived; a transfer that still waits for an administrator is not in it. Sandbox payments count only with `include_tests`. The AI cost is tokens at the average price of the Platform settings.",
+        "operationId": "revenue_api_v1_admin_billing_revenue_get",
+        "parameters": [
+          {
+            "description": "Inclusive, ISO-8601 with a timezone offset",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive, ISO-8601 with a timezone offset",
+              "title": "From"
+            }
+          },
+          {
+            "description": "Inclusive, ISO-8601 with a timezone offset",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive, ISO-8601 with a timezone offset",
+              "title": "To"
+            }
+          },
+          {
+            "description": "Minutes east of UTC, to tell where a day starts",
+            "in": "query",
+            "name": "utc_offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "description": "Minutes east of UTC, to tell where a day starts",
+              "maximum": 840,
+              "minimum": -840,
+              "title": "Utc Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_tests",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Tests",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RevenueOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Revenue, estimated AI cost and profit",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/admin/billing/transfers": {
+      "get": {
+        "description": "Platform Admin only, the latest 100: no order has the code (`no_order`), another amount (`wrong_amount`), or the order was paid already (`paid_before`).",
+        "operationId": "waiting_transfers_api_v1_admin_billing_transfers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_TransferItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Transfers that arrived and gave no credits",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
     "/api/v1/admin/configuration": {
       "get": {
         "operationId": "read_platform_api_v1_admin_configuration_get",
@@ -24217,6 +25799,171 @@
         ]
       }
     },
+    "/api/v1/billing/sepay/webhook": {
+      "post": {
+        "operationId": "sepay_webhook_api_v1_billing_sepay_webhook_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NoneType_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not signed by SePay, or too long ago"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Payment is not set up (PAYMENT_OFF)"
+          }
+        },
+        "summary": "A bank transfer, reported and signed by SePay",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/billing/test-payments/{code}": {
+      "get": {
+        "description": "Without sign-in: the phone that scans it has none. Only while test mode is on.",
+        "operationId": "read_test_payment_api_v1_billing_test_payments__code__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_TestPayment_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such order, or test mode is off"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The order a test QR opens",
+        "tags": [
+          "billing"
+        ]
+      },
+      "post": {
+        "description": "Without sign-in, only while test mode is on. The order is paid when SePay reports the transfer to the webhook, so it is still `pending` here. Asking again sends nothing more.",
+        "operationId": "confirm_test_payment_api_v1_billing_test_payments__code__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_TestPayment_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "No such order, or test mode is off"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "SePay refused (SEPAY_UNAVAILABLE)"
+          }
+        },
+        "summary": "Pay a test order in SePay's sandbox, without money",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
     "/api/v1/client-errors": {
       "post": {
         "description": "Always 202: a report that is dropped must not become another error on the screen.",
@@ -24748,7 +26495,10 @@
                     "study_finished",
                     "tokens_requested",
                     "tokens_decided",
-                    "documents_read"
+                    "documents_read",
+                    "studies_added",
+                    "studies_low",
+                    "plan_ending"
                   ],
                   "type": "string"
                 },
@@ -25545,7 +27295,8 @@
                     "research",
                     "data",
                     "members",
-                    "settings"
+                    "settings",
+                    "billing"
                   ],
                   "type": "string"
                 },
@@ -25792,7 +27543,8 @@
                     "research",
                     "data",
                     "members",
-                    "settings"
+                    "settings",
+                    "billing"
                   ],
                   "type": "string"
                 },
@@ -26462,6 +28214,207 @@
         "summary": "Check a receipt against what is about to be applied",
         "tags": [
           "authority"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/billing": {
+      "get": {
+        "description": "For every member.",
+        "operationId": "read_billing_api_v1_projects__project_id__billing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ProjectBilling_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The project's plan and credits",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/billing/orders": {
+      "post": {
+        "description": "For a Project Manager. Show the QR, then read the order until it is `paid`. Asking again while an order waits returns the same one.",
+        "operationId": "create_order_api_v1_projects__project_id__billing_orders_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_OrderOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Payment is off or not set up (PAYMENT_OFF)"
+          }
+        },
+        "summary": "Buy a month of Plus or Pro, or a single study",
+        "tags": [
+          "billing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/billing/orders/{order_id}": {
+      "get": {
+        "operationId": "read_order_api_v1_projects__project_id__billing_orders__order_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Order Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_OrderOut_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project does not exist or is not yours"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Whether an order is paid",
+        "tags": [
+          "billing"
         ]
       }
     },

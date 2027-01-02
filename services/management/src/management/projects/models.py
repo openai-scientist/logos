@@ -123,7 +123,7 @@ NOTICE_KINDS = (
     "'link_requested', 'link_decided', 'link_answered', 'workspace_assigned', "
     "'design_submitted', 'design_decided', "
     "'study_finished', 'tokens_requested', 'design_assigned', 'tokens_decided', "
-    "'documents_read'"
+    "'documents_read', 'studies_added', 'studies_low', 'plan_ending'"
 )
 
 

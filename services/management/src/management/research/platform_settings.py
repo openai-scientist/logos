@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.billing.settings import BillingSettings
 from management.configuration import store
 from management.configuration.resolve import CHOSEN
 from management.projects.token_ceiling import DEFAULT_CEILING, MOST_TOKENS
@@ -70,6 +71,8 @@ class PlatformSettings(BaseModel):
     # The rate card: credits a million tokens (input + output) cost. Its version is the
     # Platform settings version in force when usage is recorded.
     credits_per_million_tokens: int = Field(1_000_000, ge=0)
+    # What the plans give and cost (``billing/settings.py`` reads this one).
+    billing: BillingSettings = BillingSettings()
 
 
 async def load_platform_settings(db: AsyncSession) -> PlatformSettings:

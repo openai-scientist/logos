@@ -51,7 +51,35 @@ def _fixed(action: str, summary: str) -> Describe:
     return lambda _details: (action, summary)
 
 
+PRODUCTS = {"plus": "Plus", "pro": "Pro", "topup": ""}
+
+
+def _studies_added(action: str, verb: str) -> Describe:
+    def describe(details: dict[str, Any]) -> tuple[str, str]:
+        product, credits = PRODUCTS.get(details.get("product")), details.get("credits")
+        if product is None or not isinstance(credits, int):
+            return action, f"{verb} studies"
+        count = f"{credits} {'study' if credits == 1 else 'studies'}"
+        said = f"{verb} {product}: {count}" if product else f"{verb} {count}"
+        if isinstance(vnd := details.get("vnd"), int):
+            said += f" for {vnd:,} VND"
+        return action, said + (f" ({details['note']})" if details.get("note") else "")
+
+    return describe
+
+
+def _study_used(details: dict[str, Any]) -> tuple[str, str]:
+    action = "billing.study_used"
+    if not details.get("study"):
+        return action, "used a study"
+    return action, f"used a study for “{details['study']}”, {details.get('left')} left"
+
+
 ACTIONS: dict[str, Entry] = {
+    # billing
+    "billing.order_paid": Entry("billing", "project", _studies_added("billing.bought", "bought")),
+    "billing.credits_given": Entry("billing", "project", _studies_added("billing.given", "gave")),
+    "billing.study_used": Entry("billing", "project", _study_used),
     # data
     "dataset.created": Entry("data", "dataset", _fixed("dataset.created", "added a dataset")),
     "dataset.version_added": Entry(
@@ -296,7 +324,9 @@ def _target(row: AuditEvent, entry: Entry) -> tuple[str, UUID | None]:
         case "member":
             return "user", _uuid(details.get("user_id"))
         case "project":
-            return "project", _uuid(row.resource_id)
+            return "project", row.project_id if entry.category == "billing" else _uuid(
+                row.resource_id
+            )
         case other:
             return other, _uuid(row.resource_id)
 

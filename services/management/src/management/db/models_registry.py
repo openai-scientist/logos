@@ -2,6 +2,7 @@
 
 import management.audit.models  # noqa: F401
 import management.authority.models  # noqa: F401
+import management.billing.models  # noqa: F401
 import management.configuration.models  # noqa: F401
 import management.connections.models  # noqa: F401
 import management.datasets.models  # noqa: F401

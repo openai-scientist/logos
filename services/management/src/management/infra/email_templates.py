@@ -227,6 +227,21 @@ _NOTICES = {
         "A project manager answered your request for a higher monthly token limit.",
         "Open the project to read the answer.",
     ),
+    "studies_added": (
+        "Studies added",
+        "Studies were added to one of your projects.",
+        "Open Plan & usage in the project to see how many it has left.",
+    ),
+    "studies_low": (
+        "Few studies left",
+        "One of your projects has one study left, or none.",
+        "Open Plan & usage in the project to add studies.",
+    ),
+    "plan_ending": (
+        "Plan ends soon",
+        "The plan of one of your projects ends within three days and has studies unused.",
+        "Open Plan & usage in the project to add a month, which keeps them.",
+    ),
     "study_finished": (
         "Study finished",
         "A study in one of your projects was run to its conclusion.",

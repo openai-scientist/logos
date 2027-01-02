@@ -120,6 +120,8 @@ layers = [
     "management.datasets | management.papers",
     "management.connections",
     "management.projects",
+    # Credits and payment: making a project gives its Free credit.
+    "management.billing",
     "management.authority",
     "management.identity | management.notifications",
     "management.audit",
@@ -151,6 +153,7 @@ type = "forbidden"
 source_modules = [
     "management.access",
     "management.audit",
+    "management.billing",
     "management.connections",
     "management.core",
     "management.datasets",

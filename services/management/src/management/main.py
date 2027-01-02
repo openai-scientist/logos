@@ -24,6 +24,8 @@ from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
 from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
+from management.billing.router import router as billing_router
+from management.billing.wallet import remind_forever
 from management.composition.writing_runs import frame_router as writing_frame_router
 from management.composition.writing_runs import router as writing_runs_router
 from management.configuration.agent_models import seed_profiles
@@ -116,6 +118,7 @@ from management.research.router.admin_settings import router as admin_settings_r
 from management.research.router.admin_writing_bank import router as admin_writing_bank_router
 from management.research.router.credits import router as credits_router
 from management.research.router.model_gateway import router as model_gateway_router
+from management.research.router.revenue import router as revenue_router
 from management.research.router.writing_bank import router as writing_bank_router
 from management.research.writing_bank.client import build_writing_bank_client
 from management.skills.router import router as skills_router
@@ -170,6 +173,8 @@ v1_router.include_router(data_governance_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(papers_router)
 v1_router.include_router(credits_router)
+v1_router.include_router(billing_router)
+v1_router.include_router(revenue_router)
 v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
@@ -290,6 +295,7 @@ def create_app(
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
         sweeper = asyncio.create_task(prune_forever(app.state))
+        plan_reminders = asyncio.create_task(remind_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         paper_poller = asyncio.create_task(poll_papers_forever(app.state))
@@ -314,6 +320,7 @@ def create_app(
             document_classifier.cancel()
             audit_checkpoints.cancel()
             notice_emails.cancel()
+            plan_reminders.cancel()
             sweeper.cancel()
             set_sink(None)
             await alert_webhook.drain()
