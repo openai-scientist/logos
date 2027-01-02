@@ -13,9 +13,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from logos_contract.artifacts.writing_bank import (
+    CHOSEN_DESIGN,
     FRAME_COLLECTIONS,
     FRAME_OPTIONAL,
     WritingBankFrame,
+    design_options,
     parity_for,
 )
 from pydantic import ValidationError
@@ -172,3 +174,35 @@ async def capture(
         raise APIError(
             502, "WRITING_BANK_UNAVAILABLE", f"The writing bank's frame is not usable: {first}"
         ) from None
+
+
+def frame_view(frame: WritingBankFrame, run_id: str) -> dict[str, Any]:
+    """What a paper keeps of its frame (WB-105): the journal, the context and the release."""
+    return {
+        "artifact_id": run_id, "version": 1,
+        "journal_id": frame.journal_id, "context_id": frame.context_id,
+        "bank_release": frame.release.release, "bank_commit": frame.release.bank_commit,
+        "content_hash": frame.release.content_hash, "parity_cases": frame.parity.cases,
+        "designs": {k: v.model_dump() for k, v in frame.designs.items()},
+        "captured_at": frame.captured_at.isoformat(),
+    }  # fmt: skip
+
+
+async def open_methods(bank: WritingBankClient, methods: list[str]) -> list[dict[str, Any]]:
+    """The methods of a study's record the bank's design table leaves to the researcher (WB-453),
+    each with the designs and evidence types the bank offers for it, named as the bank names
+    them."""
+    methods = [m for m in methods if m in CHOSEN_DESIGN]
+    if not methods or not bank.configured:
+        return []
+    types = (await bank.read(library_path("evidence-types"))).body.get("items", [])
+    designs = {d["id"]: d for d in (await bank.read(library_path("designs"))).body.get("items", [])}
+    names = {t["id"]: t.get("name") for t in types}
+    return [
+        {"method": m, "options": [
+            {**o, "design_name": (designs.get(o["design"]) or {}).get("name"),
+             "assignment": (designs.get(o["design"]) or {}).get("assignment"),
+             "evidence_name": names.get(o["evidence_type"])}
+            for o in design_options(types, m)]}
+        for m in methods
+    ]  # fmt: skip

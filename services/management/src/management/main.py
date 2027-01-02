@@ -24,6 +24,7 @@ from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
 from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
+from management.composition.writing_runs import frame_router as writing_frame_router
 from management.composition.writing_runs import router as writing_runs_router
 from management.configuration.agent_models import seed_profiles
 from management.connections.connectors import build_connector_executor, build_connector_factory
@@ -115,6 +116,7 @@ from management.research.router.admin_settings import router as admin_settings_r
 from management.research.router.admin_writing_bank import router as admin_writing_bank_router
 from management.research.router.credits import router as credits_router
 from management.research.router.model_gateway import router as model_gateway_router
+from management.research.router.writing_bank import router as writing_bank_router
 from management.research.writing_bank.client import build_writing_bank_client
 from management.skills.router import router as skills_router
 from management.skills.service import seed_on_start
@@ -178,11 +180,13 @@ v1_router.include_router(client_errors_router)
 v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_writing_bank_router)
+v1_router.include_router(writing_bank_router)
 v1_router.include_router(admin_settings_router)
 v1_router.include_router(internal_papers_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
 v1_router.include_router(writing_runs_router)
+v1_router.include_router(writing_frame_router)
 v1_router.include_router(admin_configuration_router)
 v1_router.include_router(explore_router)
 v1_router.include_router(content_names_router)

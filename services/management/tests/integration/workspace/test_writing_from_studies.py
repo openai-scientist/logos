@@ -79,7 +79,7 @@ def started(monkeypatch):
         calls.append({**given, "erp": documents[0]})
 
     async def view(app_state, db, workspace):
-        return {}
+        return None
 
     monkeypatch.setattr(host, "start", start)
     monkeypatch.setattr(host, "view", view)
@@ -113,7 +113,7 @@ async def test_a_paper_is_started_from_approved_studies_of_the_members_projects(
         assert said.json()["data"]["problems"] == [] and said.json()["data"]["left_out"] == []
         assert [x["studies"] for x in said.json()["data"]["shared"]] == [["First", "Second"]] * 2
 
-        body = {"studies": {"studies": chosen, **WORDS}}
+        body = {"studies": chosen, **WORDS}
         made = await client.post(f"{base}/manuscript", json=body, headers=s.headers)
         assert made.status_code == 202, made.text
         (given,) = started
@@ -137,12 +137,12 @@ async def test_an_approved_study_of_the_same_comparison_is_left_out_with_a_reaso
         assert [x["object_id"] for x in said.json()["data"]["left_out"]] == [refs[2]["object_id"]]
 
         body = {"studies": chosen, **WORDS}
-        silent = await client.post(f"{base}/manuscript", json={"studies": body}, headers=s.headers)
+        silent = await client.post(f"{base}/manuscript", json=body, headers=s.headers)
         assert silent.status_code == 422, silent.text
         assert silent.json()["error"]["code"] == "LEFT_OUT_REASON_REQUIRED" and not started
 
         body["left_out"] = [{**refs[2], "reason": "Its data overlap the first study's."}]
-        made = await client.post(f"{base}/manuscript", json={"studies": body}, headers=s.headers)
+        made = await client.post(f"{base}/manuscript", json=body, headers=s.headers)
         assert made.status_code == 202, made.text
         (left,) = started[0]["erp"]["study_choice"]["left_out"]
         assert left["reason"] == "Its data overlap the first study's."
@@ -168,7 +168,7 @@ async def test_a_study_is_refused_that_is_not_the_members_or_not_approved(
                 chosen = chosen[1:]
             for path, body in (
                 ("studies/check", {"studies": chosen}),
-                ("manuscript", {"studies": {"studies": chosen, **WORDS}}),
+                ("manuscript", {"studies": chosen, **WORDS}),
             ):
                 said = await client.post(f"{base}/{path}", json=body, headers=s.headers)
                 assert said.status_code == 404, said.text
@@ -191,8 +191,8 @@ async def test_one_study_twice_or_two_of_one_name_are_refused(harness: Harness, 
                                      headers=s.headers)  # fmt: skip
             assert said.status_code == 422 and said.json()["error"]["code"] == code, said.text
         alone = await client.post(
-            f"{base}/manuscript", json={"studies": {"studies": [{**one, "name": "A"}], **WORDS,
-                                        "left_out": [{**two, "reason": "Not needed here."}]}},
+            f"{base}/manuscript", json={"studies": [{**one, "name": "A"}], **WORDS,
+                                        "left_out": [{**two, "reason": "Not needed here."}]},
             headers=s.headers,
         )  # fmt: skip
         assert alone.status_code == 422, alone.text

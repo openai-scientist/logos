@@ -17,7 +17,7 @@ from management.db.session import get_db
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
-from management.workspace.writing import engine, exports, service
+from management.workspace.writing import engine, exports, host, service
 
 router = APIRouter(
     prefix="/{project_id}/workspaces/{workspace_id}/writing", tags=["workspace writing"]
@@ -51,8 +51,12 @@ async def _workspace(
 
 
 async def _view(request: Request, workspace: Workspace) -> dict[str, Any]:
+    """The state of the paper, with the ``manuscript`` the writing engine writes when it does."""
     async with study_reads(request.app.state, workspace.id) as db:
-        return await service.view(db, workspace)
+        now = await host.view(request.app.state, db, workspace)
+        written = now and {"run_id": now["manuscript"], "package": now["source"].get("package"),
+                           "studies": now["studies"]}  # fmt: skip
+        return {**await service.view(db, workspace), "manuscript": written}
 
 
 @router.get("", response_model=ApiResponse[dict[str, Any]])

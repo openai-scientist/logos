@@ -62,6 +62,10 @@ logger = logging.getLogger("management.workspace.writing")
 #: the work of a job that follows the engine, beside ``engine.OUTLINE`` and the others
 MANUSCRIPT = "manuscript"
 FILE, ASKED, ANSWERED = "writing.file", "writing.asked", "writing.answered"
+#: a manuscript that waits for the journal it is written to, before its engine starts
+WAITS = "writing.journal_asked"
+#: the events that come before the engine's own: the journal is asked for, then chosen
+LEAD = 2
 #: seconds between two looks at whether the Workspace's Run is still open
 LOOK_AGAIN = 10.0
 #: tokens one paper may use at most: the project's own budget is what is meant to end it
@@ -108,6 +112,8 @@ class Host:
             transport=httpx.MockTransport(self._handle),
         )  # fmt: skip
         self.wake: dict[str, asyncio.Event] = {}
+        #: the manuscripts a person paused: an outage is taken up again, a pause is not
+        self.paused: set[str] = set()
         self.closing = False
 
     async def _handle(self, request: httpx.Request) -> httpx.Response:
@@ -245,15 +251,16 @@ async def models_of(app_state, workspace_id: UUID) -> Models:
 async def start(
     app_state, workspace: Workspace, user_id: UUID, *, documents: tuple[Json, Json, Json],
     plans: list[Json], source: Json, summary: str, extra: Mapping[str, Json] | None = None,
+    key: str | None = None,
 ) -> str:  # fmt: skip
     """Write a paper from the three documents of ``bridge`` (the experiment result package, the
     research case, the literature) and the locked ``plans``. ``source`` says which packages they
-    were built from; ``extra`` holds other inputs of the engine, by schema (a journal's frame).
-    Gives the manuscript's key."""
+    were built from; ``extra`` holds other inputs of the engine, by schema (a journal's frame);
+    ``key`` is the manuscript that waited for its journal. Gives the manuscript's key."""
     async with study_reads(app_state, workspace.id) as db:
         await ensure_turn_allowed(app_state, db, workspace.project_id)
     models = await models_of(app_state, workspace.id)
-    host, key = await host_of(app_state), str(uuid4())
+    host, key = await host_of(app_state), key or str(uuid4())
     erp, case, evidence = documents
     inputs = {PLATFORM_EXPERIMENT_RESULT: erp, HYPOTHESIS_EVIDENCE: evidence, **(extra or {})}
     if plans:
@@ -292,6 +299,28 @@ async def start(
     return key
 
 
+async def ask_journal(
+    app_state, workspace: Workspace, user_id: UUID, *, studies: Json | None, methods: list[str],
+    source: Json, summary: str,
+) -> str:  # fmt: skip
+    """A manuscript that waits for its journal: nothing is written before it is chosen. Gives its
+    key, which it keeps once it starts. ``methods``: what the study's record names, of which the
+    bank may ask the design."""
+    key = str(uuid4())
+    async with study_writes(app_state, workspace.id) as db:
+        row = await db.get(Workspace, workspace.id, with_for_update=True)
+        if (await service.state_of(db, row))["running"] is not None:
+            raise APIError(409, "WRITING_RUNNING", "The paper is being written: wait for it")
+        within = await runs.ensure_open(db, app_state, row, actor_user_id=user_id, title="Writing")
+        await append_record(
+            db, row.id, kind=WAITS, actor_kind="user", actor_user_id=user_id,
+            payload={"summary": summary, "job_id": key, "work": MANUSCRIPT, "manuscript": key,
+                     "attempt_id": key, "run_id": within.id, "source": source,
+                     "studies": studies, "methods": methods},
+        )  # fmt: skip
+    return key
+
+
 async def _started(db: AsyncSession, workspace_id: UUID, user_id: UUID | None, job: Json) -> None:
     await append_record(
         db, workspace_id, kind=service.STARTED, payload=job, actor_user_id=user_id,
@@ -308,6 +337,7 @@ async def go_on(app_state, workspace: Workspace, user_id: UUID | None, last: Jso
     async with study_reads(app_state, workspace.id) as db:
         await service.still_usable(db, workspace.project_id, last["source"])
     job = {**last, "job_id": str(uuid4()), "again": True, "summary": "The writing goes on."}
+    host.paused.discard(last["manuscript"])
     _tasks[job["job_id"]] = None
     run_scope.requested_run.set((workspace.id, last["run_id"]))
     try:
@@ -375,6 +405,9 @@ class Follower:
             if state.phase == Phase.awaiting_researcher and state.open_gate is not None:
                 await self._asked(state.open_gate)
             elif state.phase == Phase.paused:
+                if self.job["manuscript"] in self.host.paused:
+                    return service.FAILED, {"code": "PAUSED", "message": "it was paused",
+                                            "summary": "The writing was paused."}  # fmt: skip
                 await self._take_up()
                 continue
             elif state.phase == Phase.failed:
@@ -489,56 +522,71 @@ async def _of_manuscript(
 
 
 async def last_of(db: AsyncSession, workspace: Workspace) -> StudyRecord | None:
-    """The start of the last manuscript's latest job."""
+    """The start of the last manuscript's latest job, or its wait for a journal."""
     rows = await db.scalars(
         select(StudyRecord)
-        .where(StudyRecord.workspace_id == workspace.id, StudyRecord.kind == service.STARTED)
+        .where(
+            StudyRecord.workspace_id == workspace.id, StudyRecord.kind.in_((service.STARTED, WAITS))
+        )
         .order_by(StudyRecord.seq.desc())
     )
     return next((r for r in rows if r.payload["work"] == MANUSCRIPT), None)
 
 
 async def view(app_state, db: AsyncSession, workspace: Workspace) -> Json | None:
-    """The last manuscript: where it stands, the question it waits on, the questions answered and
-    the latest version of each file. None before any."""
+    """The last manuscript: where it stands, the question it waits on and its files, every
+    version. None before any."""
     last = await last_of(db, workspace)
     if last is None:
         return None
     key = last.payload["manuscript"]
     rows = await _of_manuscript(
-        db, workspace.id, key, (ASKED, ANSWERED, FILE, service.DONE, service.FAILED)
+        db, workspace.id, key, (WAITS, ASKED, ANSWERED, FILE, service.DONE, service.FAILED)
     )
     end = next((r for r in rows if r.kind in (service.DONE, service.FAILED)
                 and r.payload["job_id"] == last.payload["job_id"]), None)  # fmt: skip
     over = end is None and await run_scope.finished_run(db, workspace.id, last.payload["run_id"])
-    stands = "writing" if end is None else "written" if end.kind == service.DONE else "failed"
-    if over:
-        stands = "failed"
-    problem = "The run was ended before the writing was done" if over else None
-    if end is not None and end.kind == service.FAILED:  # a restart says it in its own words
-        problem = end.payload.get("message") or end.payload.get("summary")
-    answered = {r.payload["gate_id"]: r.payload for r in rows if r.kind == ANSWERED}
-    asked = [r.payload["gate"] for r in rows if r.kind == ASKED]
-    files = {r.payload["filename"]: r.payload for r in rows if r.kind == FILE}
     host = await host_of(app_state)
     engine = host.manager.by_stage_run.get(key)
     state = None if engine is None else host.manager.state(engine)
+    usage = {} if engine is None else host.manager.get(engine).store.record.usage
+    problem = "The run was ended before the writing was done" if over else None
+    if end is not None and end.kind == service.FAILED:  # a restart says it in its own words
+        problem = end.payload.get("message") or end.payload.get("summary")
+    code = None if end is None else end.payload.get("code")
+    phase = None if state is None else state.phase
+    if end is None and not over:
+        stands = "waiting" if last.kind == WAITS else "writing"
+    elif end is not None and end.kind == service.DONE:
+        stands = "written"
+    elif code == "PAUSED" and phase == Phase.paused:
+        stands = "paused"
+    else:
+        stands = "stopped" if code == "STOPPED" or phase == Phase.cancelled else "failed"
+    answered = {r.payload["gate_id"] for r in rows if r.kind == ANSWERED}
+    asked = [r.payload["gate"] for r in rows if r.kind == ASKED]
+    waited = next((r for r in rows if r.kind == WAITS), None)
     return {
         "manuscript": key,
         "source": last.payload["source"],
+        "studies": last.payload["source"].get("studies"),
+        "methods": last.payload.get("methods") or [],
         "state": stands,
         "problem": problem,
-        "phase": None if state is None else state.phase,
+        "phase": phase,
         "step": None if state is None else state.step_key,
         "steps": [{"key": s.key, "label": s.label} for s in host.manager.spec.steps],
         "question": next((g for g in reversed(asked) if g["gate_id"] not in answered), None)
         if stands == "writing"
         else None,
-        "answers": [{"question": g["prompt"], **answered[g["gate_id"]]}
-                    for g in asked if g["gate_id"] in answered],
-        "files": [{k: f[k] for k in ("file_id", "filename", "version", "primary", "media_type",
-                                     "size_bytes", "sha256", "schema")}
-                  for f in sorted(files.values(), key=lambda f: f["filename"])],
+        "by": str(last.actor_user_id),
+        "asked_at": None if waited is None else waited.created_at,
+        "started_at": last.created_at,
+        "ended_at": None if end is None else end.created_at,
+        "tokens": sum(u.get(k, 0) for u in usage.values()
+                      for k in ("input_tokens", "output_tokens")),
+        "last_seq": LEAD + (0 if state is None else state.last_source_seq),
+        "files": [{**r.payload, "created_at": r.created_at} for r in rows if r.kind == FILE],
     }  # fmt: skip
 
 
@@ -546,6 +594,8 @@ async def _engine_run(app_state, workspace: Workspace) -> tuple[Host, StudyRecor
     async with study_reads(app_state, workspace.id) as db:
         last = await last_of(db, workspace)
     host = await host_of(app_state)
+    if last is not None and last.kind == WAITS:
+        raise APIError(409, "JOURNAL_NEEDED", "Choose the journal the paper is written to first")
     run_id = None if last is None else host.manager.by_stage_run.get(last.payload["manuscript"])
     if last is None or run_id is None:
         raise APIError(404, "NOT_FOUND", "This Workspace has no paper being written")
@@ -576,19 +626,83 @@ async def answer(app_state, workspace: Workspace, user_id: UUID, gate_id: str, b
     host.woken(last.payload["manuscript"]).set()
 
 
-async def events(app_state, workspace: Workspace, after: int, limit: int) -> list[Json]:
-    host, _, run_id = await _engine_run(app_state, workspace)
-    return [e.model_dump(mode="json", by_alias=True)
-            for e in host.manager.events(run_id, after, limit)]  # fmt: skip
+async def pause(app_state, workspace: Workspace) -> None:
+    """Pause the writing until the person goes on with it."""
+    host, last, run_id = await _engine_run(app_state, workspace)
+    key = last.payload["manuscript"]
+    host.paused.add(key)
+    try:
+        await host.manager.pause(run_id)
+    except ApiError as error:
+        host.paused.discard(key)
+        raise APIError(error.status, error.code, error.message) from None
+    await _ended(host, last.payload)
 
 
-async def file_of(db: AsyncSession, workspace: Workspace, file_id: str) -> Json:
+async def stop(app_state, workspace: Workspace, user_id: UUID) -> None:
+    """End the writing, also while it is paused or waits for its journal."""
+    async with study_reads(app_state, workspace.id) as db:
+        last = await last_of(db, workspace)
+    if last is not None and last.kind == WAITS:
+        about = {k: last.payload[k] for k in ("job_id", "run_id", "attempt_id", "manuscript")}
+        async with study_writes(app_state, workspace.id) as db:
+            await append_record(
+                db, workspace.id, kind=service.FAILED, actor_kind="user", actor_user_id=user_id,
+                payload={**about, "code": "STOPPED", "message": "it was stopped",
+                         "summary": "The writing was stopped."},
+            )  # fmt: skip
+        return
+    host, last, run_id = await _engine_run(app_state, workspace)
+    try:
+        await host.manager.cancel(run_id)
+    except ApiError as error:
+        raise APIError(error.status, error.code, error.message) from None
+    await _ended(host, last.payload)
+
+
+async def _ended(host: Host, job: Json) -> None:
+    """Let the job that follows the engine say on the record that it ended."""
+    host.woken(job["manuscript"]).set()
+    if (task := _tasks.get(job["job_id"])) is not None:
+        await asyncio.wait({task}, timeout=5)
+
+
+async def events(app_state, now: Json, after: int, limit: int) -> list[Json]:
+    """The events of the manuscript ``now`` (``view``) above ``after``: its journal asked for and
+    chosen, then the engine's own, then how it ended when it ended without a paper."""
+    key = now["manuscript"]
+
+    def told(seq: int, kind: str, at, payload: Json) -> Json:
+        return {"seq": seq, "type": kind, "ts": at, "class": "platform", "payload": payload}
+
+    out = []
+    if now["asked_at"] is not None:
+        out.append(told(1, "writing.frame_needed", now["asked_at"], {"stage_run_id": key}))
+        if journal := now["source"].get("journal"):
+            out.append(told(2, "writing.frame_confirmed", now["started_at"], journal))
+    host = await host_of(app_state)
+    if (run_id := host.manager.by_stage_run.get(key)) is not None:
+        for e in host.manager.events(run_id, max(0, after - LEAD), limit):
+            body = e.model_dump(mode="json", by_alias=True)
+            out.append({"seq": body.pop("source_seq") + LEAD, "ts": body.pop("occurred_at"),
+                        **body})  # fmt: skip
+    if now["state"] in ("failed", "stopped") and len(out) < limit:
+        kind, said = (
+            ("stage.status_changed", {"status": "STOPPED"}) if now["state"] == "stopped"
+            else ("stage.failed", {"message": now["problem"]})
+        )  # fmt: skip
+        at = now["ended_at"] or now["started_at"]
+        out.append(told(now["last_seq"] + 1, kind, at, said))
+    return [{**e, "run_id": key, "stage_key": "writing", "stage_run_id": key}
+            for e in out if e["seq"] > after][:limit]  # fmt: skip
+
+
+async def waiting_of(db: AsyncSession, project_id: UUID, key: str) -> StudyRecord | None:
+    """The wait for a journal of the manuscript ``key``, wherever in the project it is."""
     rows = await db.scalars(
-        select(StudyRecord).where(
-            StudyRecord.workspace_id == workspace.id, StudyRecord.kind == FILE
-        )
+        select(StudyRecord)
+        .join(Workspace, Workspace.id == StudyRecord.workspace_id)
+        .where(Workspace.project_id == project_id, StudyRecord.kind == WAITS)
+        .execution_options(include_all_runs=True)
     )
-    found = next((r.payload for r in rows if r.payload["file_id"] == file_id), None)
-    if found is None:
-        raise APIError(404, "NOT_FOUND", "The paper has no such file")
-    return found
+    return next((r for r in rows if r.payload["manuscript"] == key), None)

@@ -417,6 +417,8 @@ async def view(db: AsyncSession, workspace: Workspace) -> Json:
             "personal": package["personal"], "replaced": package["replaced"],
             "newer_version": await newer(db, workspace, package),
             "results": len(package["contents"].get("results") or []),
+            "figures": sum(f.get("state") == "delivered"
+                           for f in package["contents"].get("figures") or []),
         },
     }  # fmt: skip
 
